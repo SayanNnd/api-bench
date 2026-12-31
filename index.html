@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API Bench</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.4 9a2.7 2.7 0 1 1 4 2.3Q12 12 12 14m0 3h.01"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4q0-1 1-.5l13 8q1 .5 0 1l-13 8q-1 .5-1-.5Z"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="currentColor" rx="1"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="chart" viewBox="0 0 24 24"><path d="M4 19V13m5 6V5m5 14v-9m5 9V3"/></symbol>
+    <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap">
+      <h1><span>API</span> Bench</h1>
+      <nav aria-label="Workspace">
+        <button id="benchTab" aria-pressed="true"><svg><use href="#pulse"/></svg>Benchmark</button>
+        <button id="historyTab" aria-pressed="false"><svg><use href="#history"/></svg>History</button>
+      </nav>
+      <div class="tools">
+        <span id="runner">Local runner</span>
+        <button id="theme" aria-label="Light theme" title="Light theme"><svg><use href="#sun"/></svg></button>
+        <button id="guide" aria-label="Help" title="Help"><svg><use href="#help"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="bench">
+      <form class="panel" id="config" autocomplete="off">
+        <fieldset>
+          <div class="bar">
+            <h2><svg><use href="#sliders"/></svg>Request setup</h2>
+            <label class="picker">
+              <svg><use href="#layers"/></svg>
+              <select id="preset" aria-label="Request template">
+                <option value="custom">Custom request</option>
+                <option value="get">GET · JSON</option>
+                <option value="post">POST · JSON</option>
+                <option value="graphql">GraphQL query</option>
+                <option value="sql">SQL over HTTP</option>
+                <option value="ping">Local test · Ping</option>
+              </select>
+              <svg><use href="#down"/></svg>
+            </label>
+          </div>
+          <div class="target">
+            <div class="address">
+              <label class="method">
+                <select id="method" aria-label="HTTP method">
+                  <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option>
+                  <option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+                </select>
+                <svg><use href="#down"/></svg>
+              </label>
+              <input id="url" aria-label="Request URL" type="url" required spellcheck="false" placeholder="https://api.example.com/path">
+            </div>
+            <button type="submit" class="primary"><svg><use href="#play"/></svg>Run benchmark</button>
+          </div>
+          <div class="options">
+            <label>Requests<input id="count" type="number" min="1" max="1000" value="50" required></label>
+            <label>Concurrency<input id="concurrency" type="number" min="1" max="20" value="1" required></label>
+            <label>Timeout<span class="seconds"><input id="timeout" type="number" min="1" max="120" value="10" required><span>s</span></span></label>
+            <button type="button" id="advanced" aria-controls="details" aria-expanded="false">
+              <svg><use href="#code"/></svg>Auth, headers &amp; body<svg><use href="#down"/></svg>
+            </button>
+          </div>
+          <div id="details" hidden>
+            <label id="auth">Bearer token (optional)<input id="key" type="password" autocomplete="off" placeholder="Token without the Bearer prefix"></label>
+            <label>Headers<textarea id="headers" rows="3" placeholder="Accept: application/json" spellcheck="false"></textarea></label>
+            <label>Body<textarea id="body" rows="3" spellcheck="false"></textarea></label>
+          </div>
+        </fieldset>
+        <button class="primary" type="button" id="cancel" hidden><svg><use href="#stop"/></svg>Stop run</button>
+      </form>
+      <p id="error" role="alert" hidden></p>
+      <div class="bar results">
+        <h2>Results<span id="state" role="status"></span></h2>
+        <button id="export" disabled><svg><use href="#download"/></svg>Export CSV</button>
+      </div>
+      <p id="summary" hidden></p>
+      <div class="metrics">
+        <section class="panel">
+          <h3><svg><use href="#clock"/></svg>Average latency</h3>
+          <div><strong></strong><span>ms</span><canvas></canvas></div>
+        </section>
+        <section class="panel">
+          <h3><svg><use href="#chart"/></svg>p95 latency</h3>
+          <div><strong></strong><span>ms</span><canvas></canvas></div>
+        </section>
+        <section class="panel">
+          <h3><svg><use href="#bolt"/></svg>Throughput</h3>
+          <div><strong></strong><span>req/s</span><canvas></canvas></div>
+        </section>
+        <section class="panel">
+          <h3><svg><use href="#check"/></svg>Success rate</h3>
+          <div><strong></strong><span>%</span><canvas></canvas></div>
+        </section>
+      </div>
+      <div class="plots">
+        <section class="panel latency">
+          <div class="bar">
+            <h2>Response time</h2>
+            <div class="legend"><span>Latency</span><span>p95</span></div>
+          </div>
+          <div class="graph"><canvas id="line" role="img" aria-label="Response time in milliseconds by request"></canvas><div id="tooltip" hidden></div></div>
+        </section>
+        <section class="panel codes">
+          <h2>Status codes</h2>
+          <div class="ring">
+            <canvas id="donut" aria-hidden="true"></canvas>
+            <div><strong id="total"></strong>Requests</div>
+          </div>
+          <div id="breakdown"></div>
+        </section>
+      </div>
+      <details class="panel log">
+        <summary>Request log<svg><use href="#down"/></svg></summary>
+        <div class="scroll"><table>
+          <thead><tr><th>Request</th><th>Status</th><th>Latency</th><th>Body size</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table></div>
+      </details>
+    </div>
+    <section class="panel" id="past" hidden>
+      <div class="bar"><h2>Run history</h2><button id="clear">Clear history</button></div>
+      <p>Last 20 runs in this tab. Reloading clears history.</p>
+      <div id="runs"></div>
+    </section>
+  </main>
+  <dialog>
+    <div class="bar"><h2>Using API Bench</h2><button aria-label="Close help"><svg><use href="#close"/></svg></button></div>
+    <p>Enter an HTTP or HTTPS URL and choose a method. Templates fill in editable headers and bodies. Try Local test · Ping to measure the runner itself.</p>
+    <p>Use the bearer token field for token authentication. For other schemes, enter one header per line, such as <code>X-API-Key: value</code>.</p>
+    <p>Concurrency sets the number of simultaneous requests. Each timeout covers the entire response. Requests can change data, so check the method and body before running.</p>
+    <p>Latency includes connection setup and reading the body. The runner reuses connections, counts 2xx as success and records redirects directly. p95 is the time at or below which 95% of attempts finished.</p>
+    <p>Request headers and bodies stay out of history and CSV files. Run history lasts until you reload this tab.</p>
+  </dialog>
+</body>
+</html>
