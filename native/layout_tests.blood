@@ -17,8 +17,13 @@ test "all dropdowns float above a stable form and accept pointer selection" {
                 let assert .Some(button) = scene.rect_of(trigger)
                 let assert .Some(before) = scene.rect_of(field)
                 let assert .Some(form) = scene.rect_of(config)
-                let x = button.x+15.0
-                let y = button.y+15.0
+                let assert .Some(icon) = scene.rect_of(trigger.child("chevron"))
+                let assert .Some(label) = scene.rect_of(trigger.child("label"))
+                assert std.f32.abs(button.w-label.w-icon.w-34.0) < 0.01
+                assert std.f32.abs(icon.x+icon.w+12.0-button.x-button.w) < 0.01
+                assert icon.y+icon.h/2.0 == button.y+button.h/2.0
+                let x = icon.x+icon.w/2.0
+                let y = icon.y+icon.h/2.0
                 scene.input_with(mut s,.Down { x:x,y:y },draw,
                     { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
                 scene.input_with(mut s,.Up { x:x,y:y },draw,
@@ -27,12 +32,16 @@ test "all dropdowns float above a stable form and accept pointer selection" {
                 let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
                 let assert .Some(after) = scene.rect_of(field)
                 let assert .Some(open) = scene.rect_of(config)
+                let assert .Some(active) = scene.rect_of(trigger.child("chevron"))
+                assert active.x == icon.x && active.y == icon.y
                 assert before.x == after.x && before.y == after.y && before.w == after.w && form.h == open.h
                 let panel = window.child("menu").child("frame").child("panel")
                 let assert .Some(box) = scene.rect_of(panel)
                 assert box.x >= 10.0 && box.x+box.w <= width-10.0
                 assert box.y >= 36.0 && box.y+box.h <= height-10.0
-                assert box.x == button.x && box.y == button.y+button.h+6.0
+                if kind == 3 { assert std.f32.abs(box.x+box.w-button.x-button.w) < 0.01 }
+                else { assert box.x == button.x }
+                assert box.y == button.y+button.h+6.0
                 let assert .Some(item) = scene.rect_of(panel.child("item1"))
                 let px = item.x+20.0
                 let py = item.y+12.0
@@ -107,7 +116,7 @@ test "request form spacing across all modes at layout breakpoints" {
                 let assert .Some(method) = scene.rect_of(config.child("request").child("method"))
                 let assert .Some(template) = scene.rect_of(config.child("head").child("template"))
                 assert method.x+method.w+12.0 == url.x
-                assert template.x+template.w == head.x+head.w
+                assert std.f32.abs(template.x+template.w-head.x-head.w) < 0.01
             }
         }
     }

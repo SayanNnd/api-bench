@@ -62,13 +62,25 @@ fn toggle(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, t: Palette, 
     }
 }
 
-fn picker(mut v: ui.View<Msg>, s: State, t: Palette, key: str, kind: u64, items: [str], current: u64, width: f32) {
+fn picker(mut v: ui.View<Msg>, s: State, t: Palette, key: str, kind: u64, items: [str], current: u64) {
     let open = s.menu == kind
-    let arrow = if open { "⌃" } else { "⌄" }
+    let ink = if open { t.primary } else { t.muted }
     let option = v.style(ui.Style { bg:.Some(if open { ui.Color.over_srgb(t.field,t.primary,0.12) } else { t.field }),
         border_w:1.0,border:.Some(if open { t.primary } else { t.edge }),color:.Some(t.ink),font:ui.Font.sized(14.0,ui.FACE_REGULAR),
-        hover_bg:.Some(ui.Color.over_srgb(t.field,t.ink,0.09)),pad:ui.Insets.xy(12.0,7.0),radius:12.0,text_align:.Some(.Center) })
-    v.button_box(key,"${items[current]}   $arrow",.Fixed { pt:width },.Fixed { pt:44.0 },option,.Toggle(kind))
+        hover_bg:.Some(ui.Color.over_srgb(t.field,t.ink,0.09)),pad:ui.Insets.xy(12.0,0.0),radius:12.0 })
+    let label = v.style(ui.Style { color:.Some(t.ink),font:ui.Font.sized(14.0,ui.FACE_REGULAR) })
+    v.row(key,ui.Box { w:.Hug,h:.Fixed { pt:44.0 },gap:10.0,align:.Center,style:option }) { mut v =>
+        v.text("label",items[current],label)
+        v.canvas("chevron",ui.Size { w:16.0,h:16.0 }) { mut c, _ =>
+            let edge:f32 = if open { 10.5 } else { 5.5 }
+            let tip = ui.canvas.Pt.new(8.0,16.0-edge)
+            let stroke = ui.canvas.StrokeStyle { ink:ink,width:1.8,caps:ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(3.0,edge),tip,stroke)
+            c.line(tip,ui.canvas.Pt.new(13.0,edge),stroke)
+        }
+        v.decorative()
+    }
+    v.on_click(.Toggle(kind))
     v.describe_label("$key  ${items[current]}")
     v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
         match e.kind {
@@ -83,8 +95,10 @@ fn menu_panel(mut v: ui.View<Msg>, s: State, t: Palette, items: [str], current: 
     let width = v.width()
     let height = v.height()
     let anchor = s.anchor
-    let w: f32 = if anchor.w >= 160.0 { anchor.w } else { 172.0 }
-    let x: f32 = if anchor.w == 0.0 { (width-w)/2.0 } else if anchor.x+w > width-12.0 { width-w-12.0 } else { anchor.x }
+    let minimum:f32 = if s.menu == 1 { 104.0 } else { 164.0 }
+    let w = if anchor.w > minimum { anchor.w } else { minimum }
+    let left = if s.menu == 3 || (s.menu == 2 && s.mode == MONITOR) { anchor.x+anchor.w-w } else { anchor.x }
+    let x: f32 = if anchor.w == 0.0 { (width-w)/2.0 } else if left+w > width-12.0 { width-w-12.0 } else if left < 12.0 { 12.0 } else { left }
     let count = items.len().to_f32()
     let below = anchor.y+anchor.h+6.0
     let space = height-below-12.0
@@ -151,16 +165,16 @@ fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
         } else {
             v.row("head",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-                if width > 680.0 || watch { v.text("title","Request setup",t.title); v.space() }
-                let compact = (width-76.0)/2.0
-                picker(mut v,s,t,"mode",2,MODES,s.mode,if width > 680.0 || watch { 192.0 } else { compact })
-                if !watch { picker(mut v,s,t,"template",3,TEMPLATES,s.preset,if width > 680.0 { 174.0 } else { compact }) }
+                if width > 680.0 || watch { v.text("title","Request setup",t.title) }
+                v.space()
+                picker(mut v,s,t,"mode",2,MODES,s.mode)
+                if !watch { picker(mut v,s,t,"template",3,TEMPLATES,s.preset) }
             }
             v.row("request",ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 if watch {
                     v.button_box("get","GET",.Fixed { pt:64.0 },.Fixed { pt:44.0 },if s.method == 0 { t.active } else { t.button },.Method(0))
                     v.button_box("head","HEAD",.Fixed { pt:72.0 },.Fixed { pt:44.0 },if s.method == 5 { t.active } else { t.button },.Method(5))
-                } else { picker(mut v,s,t,"method",1,METHODS,s.method,115.0) }
+                } else { picker(mut v,s,t,"method",1,METHODS,s.method) }
                 v.field("url","Enter an HTTP or HTTPS URL",s.url,ui.FieldSpec { style: t.input, h: .Fixed { pt: 44.0 } }, { move value => Msg.Url(move value) })
                 if width > 700.0 {
                     v.button_box("run",action,.Fixed { pt: 174.0 },.Fixed { pt: 44.0 },t.action,.Run)
