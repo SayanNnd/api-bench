@@ -20,7 +20,7 @@
 
 API Bench runs on your own Windows machine. Send a single request, increase concurrency in stages or compare two runs against the same endpoint. Every point in the latency trace represents a completed attempt. Select one to see how long the server took to return headers and how much time remained before the body finished downloading.
 
-*Screenshots use synthetic measurements. SWARM, performance targets and slowest-first sorting are available in this source tree after v1.0.0.*
+*Screenshots use synthetic measurements.*
 
 ## First run
 

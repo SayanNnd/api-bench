@@ -77,7 +77,7 @@ Section
     ${EndIf}
     WriteRegDWORD HKCU "${RegistryKey}" "DesktopShortcut" $AddShortcut
     WriteRegStr HKCU "${RegistryKey}" "DisplayName" "API Bench"
-    WriteRegStr HKCU "${RegistryKey}" "DisplayVersion" "1.0.0"
+    WriteRegStr HKCU "${RegistryKey}" "DisplayVersion" "1.1.0"
     WriteRegStr HKCU "${RegistryKey}" "DisplayIcon" "$INSTDIR\api-bench.ico"
     WriteRegStr HKCU "${RegistryKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegDWORD HKCU "${RegistryKey}" "NoModify" 1

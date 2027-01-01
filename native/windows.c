@@ -194,7 +194,7 @@ U bench_open(const char *url,size_t n,const char *method,size_t m,const char *he
     run.fresh = fresh;
     if (b) memcpy(run.body,body,b);
     run.size = (DWORD)b;
-    run.session = WinHttpOpen(L"API Bench/1.0",WINHTTP_ACCESS_TYPE_NO_PROXY,NULL,NULL,0);
+    run.session = WinHttpOpen(L"API Bench/1.1",WINHTTP_ACCESS_TYPE_NO_PROXY,NULL,NULL,0);
     if (!run.session) goto done;
     DWORD cap = 20;
     WinHttpSetOption(run.session,WINHTTP_OPTION_MAX_CONNS_PER_SERVER,&cap,sizeof cap);
