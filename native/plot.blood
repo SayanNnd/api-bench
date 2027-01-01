@@ -1,0 +1,160 @@
+namespace bench
+
+fn inspect_at(x: f32, width: f32, n: u64) -> u64 {
+    if n <= 1 || x <= 0.0 { return 1 }
+    if x >= width { return n }
+    1 + std.f32.round(x / width * (n-1).to_f32()).to_u64()
+}
+
+fn latency(us: u64) -> str {
+    if us < 1000 { "$us µs" } else { "${decimal((us+5)/10)} ms" }
+}
+
+fn tick_text(us: u64) -> str {
+    if us == 0 { "0" } else if us % 1000 == 0 { "${us/1000} ms" } else { latency(us) }
+}
+
+fn nice_top(peak: u64) -> u64 {
+    let unit: u64 = 1
+    while unit * 80 < peak { unit *= 10 }
+    for step in [1u64,2u64,3u64,4u64,5u64,6u64,8u64,10u64,12u64,15u64,20u64] {
+        if step*unit*4 >= peak { return step*unit*4 }
+    }
+    peak
+}
+
+fn at_x(i: u64, n: u64, width: f32) -> f32 {
+    if n == 1 { width/2.0 } else { 4.0 + i.to_f32()*(width-8.0)/(n-1).to_f32() }
+}
+
+fn at_y(us: u64, low: u64, top: u64) -> f32 {
+    if us >= top { 10.0 } else if us <= low { 210.0 } else { 210.0 - 200.0*(us-low).to_f32()/(top-low).to_f32() }
+}
+
+fn graph(mut v: ui.View<Msg>, values: [u64], tint: ui.Color, t: Palette, width: f32, low: u64, top: u64, focus: u64) {
+    let n = values.len()
+    let size = ui.Size { w: width,h: 220.0 }
+    v.stack("graph",ui.Box { w: .Fixed { pt: width },h: .Fixed { pt: 220.0 } }) { mut v =>
+        v.canvas("grid",size) { mut c, _ =>
+            for i in 0..5u64 {
+                let y: f32 = 10.0 + i.to_f32()*50.0
+                c.line(ui.canvas.Pt.new(0.0,y),ui.canvas.Pt.new(width,y),ui.canvas.StrokeStyle { ink: t.edge.with_alpha(0.30),width: 1.0 })
+            }
+        }
+        // Blood limits each canvas to 256 strokes. Split the trace without discarding samples.
+        for part in 0..((n+79)/80) {
+            v.canvas("line$part",size) { mut c, _ =>
+                for i in part*80..(part+1)*80 {
+                    if i >= n { break }
+                    let x = at_x(i,n,width)
+                    let y = at_y(values[i],low,top)
+                    let point = ui.canvas.Pt.new(x,y)
+                    let stroke = ui.canvas.StrokeStyle { ink:tint,width:1.8,caps:ui.CAP_ROUND }
+                    if i > 0 {
+                        let prev = ui.canvas.Pt.new(at_x(i-1,n,width),at_y(values[i-1],low,top))
+                        c.line(prev,point,stroke)
+                    } else if n == 1 {
+                        c.line(ui.canvas.Pt.new(x-12.0,y),ui.canvas.Pt.new(x+12.0,y),stroke)
+                    }
+                    if values[i] > top || values[i] < low {
+                        let edge = ui.canvas.Pt.new(x,if values[i] > top { 4.0 } else { 216.0 })
+                        let arrow = ui.canvas.StrokeStyle { ink:t.gold,width:2.0 }
+                        c.line(ui.canvas.Pt.new(x-4.0,y),edge,arrow)
+                        c.line(edge,ui.canvas.Pt.new(x+4.0,y),arrow)
+                    }
+                }
+            }
+        }
+        v.canvas("inspect",size) { mut c, _ =>
+            if focus > 0 && focus <= n {
+                let x = at_x(focus-1,n,width)
+                let p = ui.canvas.Pt.new(x,at_y(values[focus-1],low,top))
+                c.line(ui.canvas.Pt.new(x,4.0),ui.canvas.Pt.new(x,215.0),ui.canvas.StrokeStyle { ink: t.muted,width: 1.0 })
+                c.ring(p,4.0,0.0,6.283,1.0,ui.canvas.StrokeStyle { ink: t.panel,width: 6.0 })
+                c.ring(p,4.0,0.0,6.283,1.0,ui.canvas.StrokeStyle { ink: tint,width: 3.0 })
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Move).with(.Down).with(.Leave).with(.Cancel)) { move e =>
+            match e.kind {
+                .Move => .Send(.Hover(inspect_at(e.x-4.0,e.rect.w-8.0,n)))
+                .Down { button: .Left, .. } => .Send(.Pin(inspect_at(e.x-4.0,e.rect.w-8.0,n)))
+                .Leave | .Cancel => .Send(.Leave)
+                _ => .Pass
+            }
+        }
+        v.on_key(.Left,ui.Mods {},.PrevPoint)
+        v.on_key(.Right,ui.Mods {},.NextPoint)
+        v.on_key(.Escape,ui.Mods {},.Cancel)
+        v.describe_label("Measurements. Select a point and use the arrow keys.")
+        v.cursor(.Pointer)
+    }
+}
+
+fn plot(mut v: ui.View<Msg>, s: State, r: Run, a: Stats, t: Palette, width: f32) {
+    let n = r.rows.len()
+    let focus = focus_at(s)
+    let kind = s.series
+    let values = series_values(r,a,kind,s.filter)
+    let sorted = values.clone()
+    sorted.sort()
+    let peak = sorted[n-1]
+    let p05 = sorted[(n*5+99)/100-1]
+    let p95 = sorted[(n*95+99)/100-1]
+    let can_zoom = n > 1 && peak > 0 && kind != STATUS && !is_share(kind)
+    let automatic = n >= 20 && p95 > 0 && peak > 2*p95
+    let zoom = can_zoom && s.zoom != automatic
+    let pad = (p95-p05)/8 + p95/100 + 1
+    let low = if zoom && p05 > pad { p05-pad } else { 0u64 }
+    let top = if is_share(kind) { 10000u64 } else if kind == STATUS { 1000u64 }
+        else if zoom { low+nice_top(p95+pad-low) } else { nice_top(peak) }
+    let area = width - 84.0
+    let clipped: u64 = 0
+    if zoom { for value in values { if value < low || value > top { clipped += 1 } } }
+    let tint = if kind == SUCCESS || kind == CODE { t.green } else if kind == SPEED || kind == STATUS { t.gold }
+        else if kind == P95 || kind == HEADERS || kind == BUCKET { t.teal } else { t.primary }
+    let name = if kind == CODE { "${label(s.filter)} share" } else if kind == BUCKET {
+        "${latency(a.step*s.filter)} – <${latency(a.step*(s.filter+1))} share"
+    } else { SERIES_NAMES[kind] }
+    let extra = if clipped > 0 { "$clipped off scale" } else if kind == SPEED { "req/s" }
+        else if is_share(kind) { "Cumulative" } else { "" }
+    v.col("plot",ui.Box { gap: 12.0,style: t.card }) { mut v =>
+        v.row("title",ui.Box { align: .Center,gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+            v.text("heading",name,t.title)
+            v.space()
+            if extra != "" { v.text("info",extra,t.quiet) }
+            if can_zoom { v.button_styled("zoom",if zoom { "Full range" } else { "Zoom in" },t.button,.Zoom) }
+        }
+        v.row("axes",ui.Box { gap: 6.0 }) { mut v =>
+            v.col("scale",ui.Box { w: .Fixed { pt: 78.0 },gap: 30.0 }) { mut v =>
+                for i in 0..5u64 {
+                    v.text_box("y$i",scale_label(kind,low+(4-i)*(top-low)/4),.Fill,.Fixed { pt: 20.0 },t.quiet)
+                }
+            }
+            graph(mut v,values,tint,t,area,low,top,focus)
+        }
+        v.row("ticks",ui.Box { pad: ui.Insets { left: 84.0 } }) { mut v =>
+            let ticks = if n <= 5 { n } else { 5u64 }
+            for i in 0..ticks {
+                if i > 0 || n == 1 { v.space() }
+                let ix = if n == 1 { 1u64 } else { 1+(i*(n-1)+(ticks-1)/2)/(ticks-1) }
+                v.text("x$i","$ix",t.quiet)
+                if n == 1 { v.space() }
+            }
+        }
+        let detail = v.style(ui.Style { bg: .Some(t.field),radius: 10.0,pad: ui.Insets.xy(12.0,9.0) })
+        v.col("readout",ui.Box { style: detail, gap: 6.0 }) { mut v =>
+            if focus > 0 && focus <= n {
+                let row = r.rows[focus-1]
+                let when = if r.mode == MONITOR { utc(row.stamp) } else { "+${decimal(row.elapsed/10000)} s" }
+                let prefix = if focus == s.pinned { "Pinned" } else { "Completion" }
+                let value = if (kind == HEADERS || kind == DOWNLOAD) && row.headers == 0 { "Unavailable" } else { reading(kind,values[focus-1]) }
+                v.text_box("selected","$prefix $focus    ·    $value    ·    Request #${row.id}    ·    $when",.Fill,.Hug,t.text)
+                let timing = if row.headers > 0 && row.headers <= row.us { "Headers ${latency(row.headers)}    ·    Body ${latency(row.us-row.headers)}" } else { "No response headers" }
+                v.text_box("details","${label(sample_code(row))}    ·    ${row.bytes} B    ·    $timing",.Fill,.Hug,t.quiet)
+            } else {
+                v.text_box("hint","Hover to inspect    ·    Click to pin    ·    ← → to step",.Fill,.Hug,t.text)
+                v.text_box("range","Completion order    ·    Low ${reading(kind,sorted[0])}    ·    High ${reading(kind,peak)}",.Fill,.Hug,t.quiet)
+            }
+        }
+    }
+}

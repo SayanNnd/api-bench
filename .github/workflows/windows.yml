@@ -1,0 +1,90 @@
+name: Windows
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch verified Blood compiler and locate build tools
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP blood.zip
+          $tools = Join-Path $env:RUNNER_TEMP toolchain
+          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') { throw 'Blood archive checksum mismatch' }
+          Expand-Archive $zip $tools
+          $bin = (Get-ChildItem $tools -Filter blood.exe -Recurse -File | Select-Object -First 1).DirectoryName
+          if (!$bin) { throw 'Missing Blood compiler' }
+          $bin >> $env:GITHUB_PATH
+          "BLOOD_CC=C:\Program Files\LLVM\bin\clang.exe" >> $env:GITHUB_ENV
+          "BLOOD_HOME=$env:RUNNER_TEMP\blood-home" >> $env:GITHUB_ENV
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (!(Test-Path "$nsis\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          $nsis >> $env:GITHUB_PATH
+      - name: Test and package
+        shell: pwsh
+        run: |
+          ./build.ps1
+          & $env:BLOOD_CC -std=c11 -D_CRT_SECURE_NO_WARNINGS tests/monitor.c -o dist/monitor-test.exe -lwinhttp -lcomdlg32 -ladvapi32 -lshell32 -lcrypt32 -luser32
+          if ($LASTEXITCODE) { throw 'Windows test compilation failed' }
+          ./dist/monitor-test.exe
+          if ($LASTEXITCODE) { throw 'Windows tests failed' }
+          foreach ($shortcut in 0,1) {
+            ./dist/monitor-test.exe --setup 'Test Directory' $shortcut "$PWD/dist/monitor-test.exe"
+            if ($LASTEXITCODE) { throw 'Installer handoff test failed' }
+          }
+      - name: Smoke test installer on disposable runner
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path 'dist/API Bench Setup.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'API Bench smoke'
+          $install = Start-Process -FilePath $setup -ArgumentList "/S /DESKTOP=0 /D=$dir" -PassThru -Wait
+          if ($install.ExitCode) { throw 'Installation failed' }
+          foreach ($file in 'API Bench.exe','BricolageGrotesque.ttf','vcruntime140.dll') {
+            if ((Get-FileHash "$dir\$file").Hash -ne (Get-FileHash "dist/package/$file").Hash) { throw "Mismatch $file" }
+          }
+          $remove = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
+          if ($remove.ExitCode -or (Test-Path "$dir\API Bench.exe")) { throw 'Uninstall failed' }
+          Copy-Item -LiteralPath $setup -Destination dist/API-Bench-Setup.exe
+          "$((Get-FileHash $setup).Hash.ToLower())  API-Bench-Setup.exe" | Set-Content dist/SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-bench-windows-x64
+          if-no-files-found: error
+          path: |
+            dist/API-Bench-Setup.exe
+            dist/SHA256SUMS
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: api-bench-windows-x64
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$TAG" --verify-tag --generate-notes API-Bench-Setup.exe SHA256SUMS

@@ -1,0 +1,461 @@
+namespace bench
+
+enum Msg {
+    Shortcut, Proceed, Edit, ClearOptions
+    Send, Warm(str), Trials(str), Sizes(str), Duration(str), Period(str)
+    Hover(u64), Pin(u64), Leave, PrevPoint, NextPoint, Zoom, Compare, Series(u64,u64), LogFilter(u64)
+    Theme, History, Bench, Settings, Details, Log, Clear, Save, Token, Run, Stop, Tick, Cancel
+    OpenMenu(u64,ui.Rect), Toggle(u64), FocusOption(u64), Method(u64), Mode(u64), Template(u64), Previous(u64), Page(u64)
+    Url(str), Count(str), Concurrency(str), Timeout(str), Rate(str), Header(u64, str), AddHeader, RemoveHeader(u64), Body(str)
+}
+
+fn reset_chart(mut s: State) {
+    s.editing = false
+    s.log = false
+    s.hover = 0
+    s.pinned = 0
+    s.series = 0
+    s.filter = 0
+    s.log_filter = 0
+    s.zoom = false
+    s.compare = false
+    s.page = 0
+}
+
+fn forget(mut s: State) needs { Windows } {
+    Windows.clear_token()
+    s.token = false
+}
+
+fn preset(mut s: State, i: u64) needs { Windows } {
+    s.preset = i
+    s.method = if i >= 2 && i <= 4 { 1 } else { 0 }
+    s.body = match i {
+        2 => "{}"
+        3 => r#"{"query":"query { __typename }"}"#
+        4 => r#"{"sql":"SELECT 1"}"#
+        _ => ""
+    }
+    s.headers = if i == 1 { "Accept: application/json" }
+        else if s.method == 1 { "Content-Type: application/json" } else { "" }
+    s.details = s.headers != "" || s.token
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Windows } {
+    if s.installer.path != "" {
+        installer_update(mut s.installer,move msg,mut cmds)
+        return
+    }
+    if msg is .Tick {
+        if s.running {
+            tick(mut s)
+            if s.running { cmds.after(std.time.millis(if s.mode == MONITOR { 500 } else { 32 }), .Tick) }
+        }
+        return
+    }
+    if msg is .FocusOption(i) {
+        cmds.focus(ui.key("window").child("menu").child("frame").child("panel").child("item$i"))
+        return
+    }
+    if s.menu != 0 {
+        let form = ui.key("window").child("app").child("root").child("config")
+        cmds.focus(if s.menu == 1 { form.child("request").child("method") }
+            else { form.child("head").child(if s.menu == 2 { "mode" } else { "template" }) })
+        if msg is .Cancel { s.menu = 0; return }
+    }
+    if msg is .Log { s.log = !s.log; return }
+    if msg is .Series(kind,value) {
+        s.series = kind
+        s.filter = value
+        s.zoom = false
+        s.hover = 0
+        return
+    }
+    if msg is .LogFilter(i) { s.log_filter = i; s.page = 0; return }
+    if msg is .Hover(i) { s.hover = i; return }
+    if msg is .Pin(i) { s.hover = 0; s.pinned = if s.pinned == i { 0 } else { i }; return }
+    if msg is .Leave { s.hover = 0; return }
+    if msg is .Zoom { s.zoom = !s.zoom; return }
+    if msg is .Compare { s.compare = !s.compare; return }
+    if msg is .Cancel && s.pinned > 0 { s.pinned = 0; s.hover = 0; return }
+    if s.runs.len() > 0 && (msg is .PrevPoint || msg is .NextPoint) {
+        let n = s.runs[s.selected].rows.len()
+        let at = focus_at(s)
+        s.hover = 0
+        if msg is .PrevPoint { s.pinned = if at > 1 { at-1 } else { 1 } }
+        else if at < n { s.pinned = at+1 }
+        return
+    }
+    if msg is .Page(i) { s.page = i; return }
+    if s.running && !(msg is .Settings || msg is .Theme || msg is .Bench || (msg is .Save && s.mode == MONITOR)) {
+        if msg is .Stop {
+            s.runs[s.selected].stopped = true
+            Windows.stop()
+            if s.mode == MONITOR && !Windows.forget() {
+                s.notice = "Stopped. Windows could not remove the saved monitor. It may resume at next launch."
+            }
+        }
+        return
+    }
+    let menu = s.menu
+    s.menu = 0
+    s.notice = ""
+    if msg is .Run && s.confirm { return }
+    if msg is .Send && !s.confirm { return }
+    if !(msg is .Send) { s.confirm = false }
+    match move msg {
+        .Run | .Send => {
+            start(mut s)
+            if s.running { cmds.after(std.time.millis(16), .Tick) }
+        }
+        .Bench => { s.history = false; s.settings = false }
+        .Edit => s.editing = !s.editing
+        .History => { s.history = true; s.settings = false; s.hover = 0 }
+        .Settings => { s.settings = true; s.history = false; s.hover = 0 }
+        .Theme => {
+            s.light = !s.light
+            if !Windows.theme(s.host, s.light) { s.notice = "Could not save your theme for next time." }
+        }
+        .Details => s.details = !s.details
+        .ClearOptions => {
+            forget(mut s)
+            preset(mut s,0)
+        }
+        .Clear => { s.runs = std.Vec.new<Run>(); s.selected = 0 }
+        .Save => if s.runs.len() > 0 { s.notice = export_csv(s.runs[s.selected]) }
+        .Token => {
+            if s.token { forget(mut s) } else {
+                s.token = Windows.token()
+                if !s.token { s.notice = "Copy the token without the Bearer prefix, then press Paste token." }
+            }
+        }
+        .OpenMenu(i,rect) => if menu != i { s.menu = i; s.anchor = rect }
+        .Toggle(i) => if menu != i { s.menu = i; s.anchor.w = 0.0 }
+        .Method(i) => { s.method = i; s.preset = 0 }
+        .Mode(i) => {
+            s.mode = i
+            if (i == 1 || i == BURST) && number(s.concurrency) == 1 { s.concurrency = "4" }
+            if i == MONITOR && s.method != 0 && s.method != 5 { s.method = 0 }
+        }
+        .Template(i) => preset(mut s, i)
+        .Url(value) => {
+            if s.url != value {
+                forget(mut s)
+                if s.headers != "" { s.details = true }
+            }
+            s.url = move value
+        }
+        .Count(value) => s.count = move value
+        .Concurrency(value) => s.concurrency = move value
+        .Timeout(value) => s.timeout = move value
+        .Rate(value) => s.rate = move value
+        .Warm(value) => s.warm = move value
+        .Trials(value) => s.trials = move value
+        .Duration(value) => s.duration = move value
+        .Period(value) => s.period = move value
+        .Sizes(value) => s.sizes = move value
+        .Header(i, value) => {
+            let fields = s.headers.split("\n")
+            if i < fields.len() { fields[i] = move value }
+            s.headers = std.text.join(fields, "\n")
+        }
+        .AddHeader => s.headers.push("\n")
+        .RemoveHeader(i) => {
+            let fields = s.headers.split("\n")
+            let _ = fields.remove(i) ?? ""
+            s.headers = std.text.join(fields, "\n")
+        }
+        .Body(value) => s.body = move value
+        .Previous(i) => { s.selected = i; s.history = false; reset_chart(mut s) }
+        _ => {}
+    }
+    if s.menu != 0 {
+        let i = match s.menu { 1 => s.method,2 => s.mode,_ => s.preset }
+        cmds.focus(ui.key("window").child("menu").child("frame").child("panel").child("item$i"))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Windows } {
+        let install = installer_args()
+        let setup = install.path != ""
+        let light = !setup && Windows.light()
+        let width: f32 = if setup { 540.0 } else { 1160.0 }
+        let height: f32 = if setup { 420.0 } else { 860.0 }
+        let sh = ui.Window.open(width,height,if setup { "API Bench Setup" } else { "API Bench" },
+            if light { .Light } else { .Dark }, .Standard { unified_toolbar: true,
+                min_w_pt: if setup { width } else { 480.0 }, min_h_pt: if setup { height } else { 440.0 } })
+        if !sh.is_open() { return 2u8 }
+        let host = sh.core.host_handle()
+        Windows.titlebar(host)
+        let path: [u8; 4096] = [0; 4096]
+        let len = Windows.font(mut path)
+        if len < 2 || !sh.font(ui.FACE_USER,std.text.from_utf8_lossy(path[..len-1]),3u8) {
+            let _ = sh.font(ui.FACE_USER,"Segoe UI",3u8)
+        }
+        if !sh.font(BRAND_FACE,"Bahnschrift",2u8) {
+            let _ = sh.font(BRAND_FACE,"Segoe UI",2u8)
+        }
+        let scene = ui.Scene.open<Msg>(512,width,height)
+        let state = State { host: host, light: light, installer: move install }
+        if !setup {
+            restore_monitor(mut state)
+            if state.running {
+                let commands = ui.Cmds.new<Msg>()
+                commands.after(std.time.millis(100),.Tick)
+                ui.dispatch_enqueue(mut scene,move commands)
+            }
+        }
+        let pixels: [u8; 16384] = [0; 16384]
+        if Windows.logo(mut pixels) { state.logo = sh.upload_image(pixels,64,64) }
+        sh.run_with(mut scene,mut state,16u64,draw,
+            { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds)
+                move cmds
+            })
+        Windows.stop()
+        Windows.clear_token()
+        sh.close()
+        state.installer.result()
+    }
+}
+
+test "load modes preserve pacing bounds and ramp limits" {
+    let r = Run { count: 100, concurrency: 10, mode: 1 }
+    assert stages(r) == 4
+    assert stage_limit(r,0) == 1 && stage_limit(r,3) == 10
+    let s = State { mode: 2, rate: "0", url: "https://example.invalid" }
+    assert validate(s) != ""
+    s.rate = "10"
+    assert validate(s) == ""
+}
+test "native dashboard renders controls, charts and history without a window" {
+    let s = State {}
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512,1160.0,860.0)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+    provide { Windows } {
+        scene.input_with(mut s,.Activate { id: ui.key("window").child("app").child("nav").child("tabs").child("settings") },draw,
+            { mut state, move msg, move cmds =>
+                update(mut state, move msg, mut cmds)
+                move cmds
+            })
+        assert s.settings && !s.history && s.url == ""
+        let settings = ui.Scene.open<Msg>(512,1160.0,860.0)
+        let _ = settings.step_with(s,mut sh,ui.OutlineText {},draw)
+        let action = ui.key("window").child("app").child("settingsRoot").child("appearance").child("theme").child("action")
+        settings.input_with(mut s,.Activate { id: action },draw,
+            { mut state, move msg, move cmds =>
+                update(mut state, move msg, mut cmds)
+                move cmds
+            })
+        assert s.light
+        s.settings = false
+        assert s.method == 0 && !s.running && s.headers == "" && s.body == ""
+    }
+    let r = Run { count: 1000 }
+    for i in 1..1001u64 { r.rows.push(Sample { id: i, status: 200, bytes: 11, us: i, elapsed: 1000*i }) }
+    let a = stats(r)
+    assert a.p95 == 950 && a.success == 10000 && a.speed == 100000
+    assert series_values(r,a,P95,0)[999] == a.p95
+    assert series_values(r,a,P99,0)[999] == a.p99
+    assert series_values(r,a,PEAK,0)[999] == a.peak
+    s.runs.push(move r)
+    s.log = true
+    s.light = true
+    s.details = true
+    s.menu = 1
+    let full = ui.Scene.open<Msg>(512,1160.0,860.0)
+    let _ = full.step_with(s,mut sh,ui.OutlineText {},draw)
+    let narrow = ui.Scene.open<Msg>(512,640.0,800.0)
+    let _ = narrow.step_with(s,mut sh,ui.OutlineText {},draw)
+    s.history = true
+    let past = ui.Scene.open<Msg>(512,960.0,800.0)
+    let _ = past.step_with(s,mut sh,ui.OutlineText {},draw)
+}
+
+test "bounds, reserved headers and write confirmation" {
+    provide { Windows } {
+        let s = State { url: "https://example.invalid", method: 1 }
+        start(mut s)
+        assert s.confirm && !s.running
+        s.method = 0
+        s.confirm = false
+        s.count = "1001"
+        assert validate(s) != ""
+        s.count = "1"
+        s.headers = "Origin: fake"
+        start(mut s)
+        assert !s.running && s.notice != ""
+    }
+}
+
+test "pointer selection follows plot coordinates and arrow keys" {
+    let s = State {}
+    let run = Run { count:5 }
+    for i in 1..6u64 { run.rows.push(Sample { id:i, us:i*2000, elapsed:i*50000, status:200 }) }
+    s.runs.push(move run)
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512,1160.0,1500.0)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+    let key = ui.key("window").child("app").child("root").child("charts").child("plot").child("axes").child("graph").child("inspect")
+    let assert .Some(rect) = scene.rect_of(key)
+    let x = rect.x+rect.w*0.5
+    let y = rect.y+10.0
+    provide { Windows } {
+        scene.input_with(mut s,.Move { x:x,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert s.hover == 3
+        scene.input_with(mut s,.Down { x:x,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert s.pinned == 3
+        scene.input_with(mut s,.Up { x:x,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        scene.input_with(mut s,.Key { key:.Right },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert s.pinned == 4
+        scene.input_with(mut s,.Move { x:rect.x+4.0,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert focus_at(s) == 1 && s.pinned == 4
+        scene.input_with(mut s,.Move { x:rect.x-10.0,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert focus_at(s) == 4
+        scene.input_with(mut s,.Key { key:.Escape },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert s.pinned == 0
+    }
+}
+
+test "stages share one budget and warm-up stays out of percentiles" {
+    let r = Run { mode:REPEAT,count:13,warm:2,trials:3 }
+    assert stage_end(r,0) == 2 && stage_end(r,3) == 13
+    r.warm_rows.push(Sample { us:500000,elapsed:500000 })
+    r.rows.push(Sample { us:30000,elapsed:530000,status:429 })
+    let a = stats(r)
+    assert a.p95 == 30000 && a.elapsed == 30000 && a.success == 0 && a.limited == 1
+    let burst = Run { mode:BURST,count:17,concurrency:4 }
+    assert stage_limit(burst,0) == 1 && stage_limit(burst,1) == 4 && stage_limit(burst,2) == 1
+    assert stage_end(burst,2) == 17
+    let s = State { mode:PAYLOAD,method:1,url:"https://example.invalid" }
+    assert validate(s) == ""
+    s.sizes = "1,20,1048577"
+    assert validate(s) != ""
+    s.mode = SOAK
+    s.duration = "0"
+    assert validate(s) != ""
+}
+
+test "monitor requires explicit confirmation and rejects secrets" {
+    let s = State { mode:MONITOR, url:"https://example.invalid", count:"" }
+    provide { Windows } {
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s,.Run,mut cmds)
+        update(mut s,.Run,mut cmds)
+        assert s.confirm && !s.running
+    }
+    s.period = "4"
+    assert validate(s) != ""
+    s.period = "5"
+    s.method = 5
+    assert validate(s) == ""
+    s.token = true
+    assert validate(s) != ""
+    s.token = false
+    s.url = "https://example.invalid?key=secret"
+    assert validate(s) != ""
+    assert utc(3661000) == "01:01:01 UTC"
+}
+
+test "comparison excludes partial runs and different profiles" {
+    let s = State { selected:2 }
+    for i in 0..3u64 {
+        let r = Run { target:"GET /",count:1,stopped:i == 1 }
+        r.rows.push(Sample { status:200, us:500, elapsed:500 })
+        s.runs.push(move r)
+    }
+    assert baseline(s) == 1
+    s.runs[0].concurrency = 2
+    assert baseline(s) == 0
+    assert change(10,0,"ms").contains("zero baseline")
+    assert change(50,100,"ms").contains("−50.00%")
+}
+
+test "multi-stage and monitor views render in narrow and wide layouts" {
+    let sh = ui.FakeShell {}
+    for mode in REPEAT..(MONITOR+1) {
+        let s = State { mode:mode,selected:1,compare:true,zoom:true,pinned:2,log:true }
+        for k in 0..2u64 {
+            let r = Run { mode:mode,count:6,rate:10,concurrency:2,duration:4,trials:2,sizes:[128,256,512] }
+            for i in 0..6u64 {
+                r.rows.push(Sample { id:i+1,phase:i/2,elapsed:(i+1)*500000,us:10000+i*100,sent:128,status:if i == 5 { 429 } else { 200 } })
+            }
+            s.runs.push(move r)
+        }
+        let scene = ui.Scene.open<Msg>(512,480.0,1600.0)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+        s.editing = true
+        s.light = true
+        let wide = ui.Scene.open<Msg>(512,1160.0,1080.0)
+        let _ = wide.step_with(s,mut sh,ui.OutlineText {},draw)
+    }
+}
+
+test "history navigation restores a clickable chart and metric selectors" {
+    let s = State { history:true,selected:1,pinned:2 }
+    for k in 0..2u64 {
+        let r = Run { count:5 }
+        for i in 1..6u64 { r.rows.push(Sample { id:6-i, us:1000*i,elapsed:50000*i,status:200 }) }
+        s.runs.push(move r)
+    }
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512,1160.0,760.0)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+    let root = ui.key("window").child("app").child("root")
+    let key = root.child("charts").child("plot").child("axes").child("graph").child("inspect")
+    provide { Windows } {
+        scene.input_with(mut s,.Activate { id:ui.key("window").child("app").child("historyRoot").child("past").child("run0") },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert !s.history && s.selected == 0 && s.pinned == 0
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+        scene.input_with(mut s,.Activate { id:root.child("metrics").child("Success rate") },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert s.series == SUCCESS
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+        let assert .Some(before) = scene.rect_of(key)
+        scene.input_with(mut s,.Wheel { x:before.x+25.0,y:before.y+20.0,dy:80.0 },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+        let assert .Some(rect) = scene.rect_of(key)
+        let x = rect.x+rect.w-5.0
+        let y = rect.y+40.0
+        scene.input_with(mut s,.Move { x:x,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        scene.input_with(mut s,.Down { x:x,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert s.pinned == 5 && s.runs[0].rows[s.pinned-1].id == 1
+        scene.input_with(mut s,.Up { x:x,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        scene.input_with(mut s,.Down { x:rect.x+4.0,y:y },draw,
+            { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+        assert s.pinned == 1
+    }
+}
+
+test "every cumulative series ends at its summary and honors warm-up" {
+    let r = Run {}
+    r.warm_rows.push(Sample { elapsed:700000,us:700000 })
+    for i in 1..51u64 {
+        r.rows.push(Sample { id:i,elapsed:700000+i*10000,us:(51-i)*100,headers:75,bytes:i,status:if i%5==0 { 429 } else { 200 } })
+    }
+    let a = stats(r)
+    assert series_values(r,a,MEAN,0)[49] == a.avg
+    assert series_values(r,a,P95,0)[49] == a.p95
+    assert series_values(r,a,SPEED,0)[49] == a.speed
+    assert series_values(r,a,SUCCESS,0)[49] == a.success
+    assert series_values(r,a,STATUS,0)[49] == 429
+    assert series_values(r,a,CODE,429)[49] == 2000
+    assert series_values(r,a,BUCKET,1)[49] == a.bins[1]*10000/50
+    assert series_values(r,a,DOWNLOAD,0)[49] == 25
+    assert series_values(r,a,HEADERS,0)[49] == 75
+    assert series_values(r,a,RECEIVED,0)[49] == 50
+}

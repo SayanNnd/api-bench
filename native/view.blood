@@ -1,0 +1,381 @@
+namespace bench
+
+@derive(Copy)
+struct Palette {
+    bg: ui.Color, panel: ui.Color, field: ui.Color, edge: ui.Color, ink: ui.Color, muted: ui.Color
+    primary: ui.Color, teal: ui.Color, green: ui.Color, gold: ui.Color, red: ui.Color
+    title: ui.StyleId, text: ui.StyleId, quiet: ui.StyleId, card: ui.StyleId
+    button: ui.StyleId, active: ui.StyleId, action: ui.StyleId, input: ui.StyleId
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+
+fn palette(mut v: ui.View<Msg>, light: bool) -> Palette {
+    let bg = if light { rgb(251,247,252) } else { rgb(15,13,17) }
+    let panel = if light { rgb(244,238,247) } else { rgb(29,26,32) }
+    let field = if light { rgb(233,226,239) } else { rgb(43,38,48) }
+    let edge = if light { rgb(130,117,138) } else { rgb(116,105,124) }
+    let ink = if light { rgb(31,25,35) } else { rgb(241,235,244) }
+    let muted = if light { rgb(86,76,92) } else { rgb(194,184,200) }
+    let primary = if light { rgb(105,62,133) } else { rgb(214,181,237) }
+    let teal = if light { rgb(37,101,98) } else { rgb(144,201,194) }
+    let green = if light { rgb(49,101,72) } else { rgb(159,206,175) }
+    let gold = if light { rgb(135,74,31) } else { rgb(235,178,137) }
+    let red = if light { rgb(166,47,59) } else { rgb(246,161,166) }
+    let btn = ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR), text_align: .Some(.Center)
+        color: .Some(ink), bg: .Some(field), hover_bg: .Some(ui.Color.over_srgb(field, ink, 0.1))
+        pressed_bg: .Some(ui.Color.over_srgb(field, ink, 0.17)), pad: ui.Insets.xy(16.0,10.0)
+        radius: 22.0, animate: true
+    }
+    let entry = ui.Style {
+        bg: .Some(field), color: .Some(ink), border_w: 1.0, border: .Some(edge)
+        pad: ui.Insets.xy(12.0,8.0), radius: 12.0, font: ui.Font.sized(15.0, ui.FACE_REGULAR)
+    }
+    Palette {
+        bg: bg, panel: panel, field: field, edge: edge, ink: ink, muted: muted
+        primary: primary, teal: teal, green: green, gold: gold, red: red
+        title: v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(18.0,ui.FACE_BOLD) })
+        text: v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(15.0,ui.FACE_REGULAR) })
+        quiet: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(14.0,ui.FACE_REGULAR) })
+        card: v.style(ui.Style { radius: 22.0, bg: .Some(panel), pad: ui.Insets.all(20.0), fade_enter: true })
+        input: v.style(entry), button: v.style(btn)
+        active: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(bg, primary, 0.2)), color: .Some(primary), ..btn })
+        action: v.style(ui.Style {
+            bg: .Some(primary), color: .Some(if light { rgb(255,255,255) } else { rgb(46,23,59) })
+            hover_bg: .Some(ui.Color.over_srgb(primary,ink,0.08)), pressed_bg: .Some(ui.Color.over_srgb(primary,ink,0.16)), ..btn
+        })
+    }
+}
+
+fn heading(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color) {
+    let id = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(23.0,ui.FACE_USER) })
+    v.text(key, text, id)
+}
+
+fn toggle(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, t: Palette, move msg: Msg) {
+    v.row(key,ui.Box { align:.Center,gap:12.0 }) { mut v =>
+        v.text("label",label,t.text)
+        v.space()
+        v.button_box("action",if enabled { "On" } else { "Off" },.Fixed { pt:72.0 },.Fixed { pt:34.0 },if enabled { t.active } else { t.button },move msg)
+        v.describe_label(label)
+    }
+}
+
+fn picker(mut v: ui.View<Msg>, s: State, t: Palette, key: str, kind: u64, items: [str], current: u64, width: f32) {
+    let open = s.menu == kind
+    let arrow = if open { "⌃" } else { "⌄" }
+    let option = v.style(ui.Style { bg:.Some(if open { ui.Color.over_srgb(t.field,t.primary,0.12) } else { t.field }),
+        border_w:1.0,border:.Some(if open { t.primary } else { t.edge }),color:.Some(t.ink),font:ui.Font.sized(14.0,ui.FACE_REGULAR),
+        hover_bg:.Some(ui.Color.over_srgb(t.field,t.ink,0.09)),pad:ui.Insets.xy(12.0,7.0),radius:12.0,text_align:.Some(.Center) })
+    v.button_box(key,"${items[current]}   $arrow",.Fixed { pt:width },.Fixed { pt:44.0 },option,.Toggle(kind))
+    v.describe_label("$key  ${items[current]}")
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        match e.kind {
+            .Down { button:.Left,.. } => .Send(.OpenMenu(kind,e.rect))
+            .Key { key:.Enter,.. } | .Key { key:.Space,.. } | .Key { key:.Down,.. } => .Send(.OpenMenu(kind,e.rect))
+            _ => .Pass
+        }
+    }
+}
+
+fn menu_panel(mut v: ui.View<Msg>, s: State, t: Palette, items: [str], current: u64) {
+    let width = v.width()
+    let height = v.height()
+    let anchor = s.anchor
+    let w: f32 = if anchor.w >= 160.0 { anchor.w } else { 172.0 }
+    let x: f32 = if anchor.w == 0.0 { (width-w)/2.0 } else if anchor.x+w > width-12.0 { width-w-12.0 } else { anchor.x }
+    let count = items.len().to_f32()
+    let below = anchor.y+anchor.h+6.0
+    let space = height-below-12.0
+    let item_h: f32 = if space >= count*36.0+12.0 || space < count*25.0+12.0 { 36.0 } else { std.f32.floor((space-12.0)/count) }
+    let h = count*item_h+12.0
+    let y: f32 = if anchor.w == 0.0 { (height-h)/2.0 } else if below < 42.0 { 42.0 } else if space >= h { below }
+        else if anchor.y >= h+48.0 { anchor.y-h-6.0 } else { height-h-12.0 }
+    let surface = v.style(ui.Style { overlay:true,blocks_input:true,bg:.Some(t.field),radius:16.0,
+        border:.Some(t.edge.with_alpha(0.48)),border_w:1.0,shadow_blur:16.0,shadow_dy:5.0,shadow_alpha:0.30,pad:ui.Insets.all(6.0) })
+    let item = ui.Style { font:ui.Font.sized(14.0,ui.FACE_REGULAR),color:.Some(t.ink),radius:10.0,
+        pad:ui.Insets.xy(10.0,4.0),hover_bg:.Some(ui.Color.over_srgb(t.field,t.ink,0.10)),bg:.Some(t.field) }
+    let normal = v.style(item)
+    let selected = v.style(ui.Style { bg:.Some(ui.Color.over_srgb(t.field,t.primary,0.17)),color:.Some(t.primary),..item })
+    v.stack("menu",ui.Box { h:.Fill,style:v.style(ui.Style { overlay:true,blocks_input:true }) }) { mut v =>
+        v.rect("backdrop",ui.Box { h:.Fill,style:v.style(ui.Style { bg:.Some(ui.Color.clear()) }) })
+        v.on_click(.Cancel)
+        v.decorative()
+        v.col("frame",ui.Box { h:.Fill,pad:ui.Insets { left:x,top:y } }) { mut v =>
+            v.col("panel",ui.Box { w:.Fixed { pt:w },style:surface }) { mut v =>
+                for i in 0..items.len() {
+                    let msg = match s.menu { 1 => Msg.Method(i), 2 => Msg.Mode(i), _ => Msg.Template(i) }
+                    v.button_box("item$i",items[i],.Fill,.Fixed { pt:item_h },if current == i { selected } else { normal },move msg)
+                    v.on_key(.Down,ui.Mods {},.FocusOption((i+1)%items.len()))
+                    v.on_key(.Up,ui.Mods {},.FocusOption((i+items.len()-1)%items.len()))
+                }
+            }
+        }
+        v.key(.Escape,ui.Mods {},.Cancel)
+    }
+}
+
+fn numeric(mut v: ui.View<Msg>, t: Palette, key: str, label: str, value: str, send: |move str| -> Msg) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("label",label,t.quiet)
+        v.field("value",label,value,ui.FieldSpec { w: .Fixed { pt: 74.0 }, h:.Fixed { pt:40.0 },style: t.input }, send)
+    }
+}
+
+fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let watch = s.mode == MONITOR
+    let action = if watch { "Start monitoring" } else { "Run benchmark" }
+    v.col("config",ui.Box { style: t.card, gap: 16.0 }) { mut v =>
+        if s.running {
+            let run = s.runs[s.selected]
+            v.row("progress",ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+                v.text("status",if run.stopped { "Stopping…" } else if watch { "Monitoring" } else { "Running" }, t.title)
+                if watch {
+                    if width > 650.0 { v.text("period","Every ${run.rate} s",t.quiet) }
+                }
+                else { v.text("count","${run.rows.len()+run.warm_rows.len()} / ${run.count}",t.quiet) }
+                v.space()
+                if !run.stopped { v.button_styled("stop",if watch { "Stop monitoring" } else { "Stop run" },t.action,.Stop) }
+            }
+            if watch {
+                v.text_box("monitorTarget",run.target,.Fill,.Hug,t.text)
+            } else {
+                let fraction = v.spring("completion", (run.rows.len()+run.warm_rows.len()).to_f32()/run.count.to_f32(), motion.REFLOW)
+                let inner = width - (if width < 700.0 { 64.0 } else { 96.0 })
+                let track = v.style(ui.Style { bg:.Some(t.field),radius:4.0 })
+                let fill = v.style(ui.Style { bg:.Some(t.primary),radius:4.0 })
+                v.row("progress_bar",ui.Box { h:.Fixed { pt:6.0 },style:track }) { mut v =>
+                    v.rect("value",ui.Box { w:.Fixed { pt:inner*fraction },h:.Fill,style:fill })
+                }
+            }
+        } else {
+            v.row("head",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                if width > 680.0 || watch { v.text("title","Request setup",t.title); v.space() }
+                let compact = (width-76.0)/2.0
+                picker(mut v,s,t,"mode",2,MODES,s.mode,if width > 680.0 || watch { 192.0 } else { compact })
+                if !watch { picker(mut v,s,t,"template",3,TEMPLATES,s.preset,if width > 680.0 { 174.0 } else { compact }) }
+            }
+            v.row("request",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                if watch {
+                    v.button_box("get","GET",.Fixed { pt:64.0 },.Fixed { pt:44.0 },if s.method == 0 { t.active } else { t.button },.Method(0))
+                    v.button_box("head","HEAD",.Fixed { pt:72.0 },.Fixed { pt:44.0 },if s.method == 5 { t.active } else { t.button },.Method(5))
+                } else { picker(mut v,s,t,"method",1,METHODS,s.method,115.0) }
+                v.field("url","Enter an HTTP or HTTPS URL",s.url,ui.FieldSpec { style: t.input, h: .Fixed { pt: 44.0 } }, { move value => Msg.Url(move value) })
+                if width > 700.0 {
+                    v.button_box("run",action,.Fixed { pt: 174.0 },.Fixed { pt: 44.0 },t.action,.Run)
+                }
+            }
+            v.row("limits",ui.Box { gap: if width > 900.0 { 24.0 } else { 16.0 }, align: .Center }) { mut v =>
+                if watch {
+                    numeric(mut v,t,"period","Interval (s)",s.period,{ move value => Msg.Period(move value) })
+                } else {
+                numeric(mut v,t,"requests","Requests",s.count,{ move value => Msg.Count(move value) })
+                numeric(mut v,t,"concurrency","Concurrency",s.concurrency,{ move value => Msg.Concurrency(move value) }) }
+                if width >= 660.0 {
+                    numeric(mut v,t,"timeout","Timeout (s)",s.timeout,{ move value => Msg.Timeout(move value) })
+                }
+                if (s.mode == 2 || s.mode == SOAK) && width >= 850.0 {
+                    numeric(mut v,t,"rate","Max req/s",s.rate,{ move value => Msg.Rate(move value) })
+                }
+                if !watch && width >= 1024.0 {
+                    v.space()
+                    v.button_styled("advanced",if s.details { "Hide options  −" } else { "Auth, headers & body  +" },t.button,.Details)
+                }
+            }
+            if width < 660.0 || (!watch && width < 1024.0) {
+                v.row("extras",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    if width < 660.0 {
+                        numeric(mut v,t,"timeout","Timeout (s)",s.timeout,{ move value => Msg.Timeout(move value) })
+                    }
+                    if (s.mode == 2 || s.mode == SOAK) && width < 850.0 {
+                        numeric(mut v,t,"rate","Max req/s",s.rate,{ move value => Msg.Rate(move value) })
+                    }
+                    if width >= 660.0 { v.button_styled("advanced",if s.details { "Hide options  −" } else { "Auth, headers & body  +" },t.button,.Details) }
+                }
+            }
+            if !watch && width < 660.0 { v.button_styled("options",if s.details { "Hide options  −" } else { "Auth, headers & body  +" },t.button,.Details) }
+            if s.mode == REPEAT {
+                v.row("repeat",ui.Box { gap: 18.0, align: .Center }) { mut v =>
+                    numeric(mut v,t,"warm","Warm-up",s.warm,{ move value => Msg.Warm(move value) })
+                    numeric(mut v,t,"trials","Trials",s.trials,{ move value => Msg.Trials(move value) })
+                    if width > 750.0 { v.text("budget","Warm-up is included in the total.",t.quiet) }
+                }
+            }
+            if s.mode == BURST { v.text("burst","One worker, full concurrency, then one worker again.",t.quiet) }
+            if s.mode == SOAK {
+                v.row("soak",ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                    numeric(mut v,t,"duration","Duration (s)",s.duration,{ move value => Msg.Duration(move value) })
+                    if width > 690.0 { v.text("cap","Stops at the time or request limit, whichever comes first.",t.quiet) }
+                }
+            }
+            if s.mode == PAYLOAD {
+                v.text("payload","Three payload sizes in bytes · generated text",t.quiet)
+                v.field("sizes","128,1024,8192",s.sizes,ui.FieldSpec { style: t.input },{ move value => Msg.Sizes(move value) })
+            }
+            if watch {
+                v.text_box("schedule","Every 5–3600 seconds while open or minimized. Resumes on launch. Use a URL without secrets or a query.",.Fill,.Hug,t.quiet)
+                if s.headers != "" || s.token || s.body != "" {
+                    v.button_styled("clearOptions","Clear auth, headers and body for monitoring",t.button,.ClearOptions)
+                }
+            }
+            if s.details && !watch {
+                v.col("details",ui.Box { gap: 12.0, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
+                    v.row("auth",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                        v.text("caption","Bearer token",t.quiet)
+                        v.button_styled("token",if s.token { "Remove token" } else { "Paste token" }, t.button,.Token)
+                    }
+                    let fields = s.headers.split("\n")
+                    v.row("headers",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        v.text("h","Headers",t.quiet)
+                        if fields.len() < 128 { v.button_styled("add","+ Add header",t.button,.AddHeader) }
+                    }
+                    for i in 0..fields.len() {
+                        v.row_ix(i,ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                            v.field("header","Name: value",fields[i],ui.FieldSpec { style: t.input,h:.Fixed { pt:40.0 } },{ move value => Msg.Header(i,move value) })
+                            if fields.len() > 1 { v.button_styled("remove","Remove",t.button,.RemoveHeader(i)) }
+                        }
+                    }
+                    if s.method != 0 && s.method != 5 {
+                        v.text("b","Request body",t.quiet)
+                        v.field("body","JSON or text",s.body,ui.FieldSpec { style: t.input,h:.Fixed { pt:40.0 } },{ move value => Msg.Body(move value) })
+                    }
+                }
+            }
+            if width <= 700.0 { v.button_styled("start",action,t.action,.Run) }
+            if s.confirm {
+                v.col("confirmation",ui.Box { gap: 12.0 }) { mut v =>
+                    let target = s.url.split("?")
+                    v.text_box("dest","${METHODS[s.method]} ${target[0]}",.Fill,.Hug,t.text)
+                    if watch {
+                        v.text("warning","Check every ${s.period} seconds until stopped.",t.text)
+                        v.text("persist","Saves the URL and last 240 checks. Resumes on launch.",t.quiet)
+                    } else {
+                        v.text("warning","Send ${s.count} requests? Each may change data.",t.text)
+                        if s.mode == REPEAT { v.text("cost","Includes ${s.warm} warm-up requests.",t.quiet) }
+                        if s.mode == PAYLOAD { v.text("payload","Generated text bodies · ${s.sizes} bytes",t.quiet) }
+                    }
+                    v.row("confirm",ui.Box { gap: 10.0 }) { mut v =>
+                        v.button_styled("cancel","Cancel",t.button,.Cancel)
+                        v.button_styled("send",if watch { "Save and monitor" } else { "Send requests" },t.action,.Send)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tabs(mut v: ui.View<Msg>, s: State, t: Palette) {
+    v.row("tabs",ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        let h = ui.Sizing.Fixed { pt: 34.0 }
+        let tab = v.style(ui.Style {
+            font: ui.Font.sized(14.0,ui.FACE_REGULAR), color: .Some(t.muted)
+            text_align: .Some(.Center), radius: 18.0, bg: .Some(t.bg)
+            hover_bg: .Some(t.field), pressed_bg: .Some(t.bg), animate: true
+        })
+        v.button_box("bench","Benchmark",.Fixed { pt: 120.0 },h,if s.settings || s.history { tab } else { t.active },.Bench)
+        if !s.running {
+            v.button_box("history","History",.Fixed { pt: 90.0 },h,if s.history { t.active } else { tab },.History)
+        }
+        v.button_box("settings","Settings",.Fixed { pt: 102.0 },h,if s.settings { t.active } else { tab },.Settings)
+    }
+}
+
+const BRAND_FACE: u8 = ui.FACE_USER + 1u8
+
+fn wordmark(mut v: ui.View<Msg>, t: Palette) {
+    let font = ui.Font.sized(18.0,BRAND_FACE)
+    v.row("wordmark",ui.Box { w:.Hug,align:.Center,gap:4.0 }) { mut v =>
+        v.text("api","API",v.style(ui.Style { font:font,color:.Some(t.gold) }))
+        v.text("bench","Bench",v.style(ui.Style { font:font,color:.Some(t.ink) }))
+    }
+}
+
+fn header(mut v: ui.View<Msg>, s: State, t: Palette) {
+    let strip = v.style(ui.Style { bg: .Some(t.panel), animate: true })
+    v.row("header",ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 9.0, style: strip,
+        pad: ui.Insets { left: 9.0, right: 138.0 } }) { mut v =>
+        if s.logo.raw != 0 {
+            v.image("plane",ui.Size { w: 20.0, h: 20.0 },s.logo)
+        }
+        wordmark(mut v,t)
+        if s.installer.path != "" { v.text("name","Setup",t.quiet) }
+    }
+}
+
+fn preferences(mut v: ui.View<Msg>, s: State, t: Palette) {
+    heading(mut v,"heading","Settings",t.ink)
+    v.col("appearance",ui.Box { style: t.card, gap: 12.0 }) { mut v =>
+        v.text("title","Appearance",t.title)
+        toggle(mut v,"theme","Dark mode",!s.light,t,.Theme)
+        if s.notice != "" { v.text("notice",s.notice,t.text) }
+    }
+    v.col("guide",ui.Box { style: t.card, gap: 12.0 }) { mut v =>
+        v.text("title","Using API Bench",t.title)
+        v.text("fixed","Fixed keeps requests in flight up to your concurrency limit.",t.text)
+        v.text("ramp","Ramp increases concurrency in up to four stages.",t.text)
+        v.text("paced","Paced caps starts per second. Fresh disables reuse.",t.text)
+        v.text("latency","95% of attempts finish within the p95 latency.",t.text)
+        v.text_box("data","Only 2xx counts as success. Redirects are recorded.",.Fill,.Hug,t.text)
+        v.text_box("monitor","Monitor checks one URL while the app is open, including when minimized. It restores the last 240 checks on launch. Stop monitoring removes the saved schedule and checks.",.Fill,.Hug,t.text)
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = palette(mut v,s.light)
+    v.stack("window",ui.Box { h:.Fill }) { mut v =>
+        page(s,mut v,t)
+        match s.menu {
+            1 => menu_panel(mut v,s,t,METHODS,s.method)
+            2 => menu_panel(mut v,s,t,MODES,s.mode)
+            3 => menu_panel(mut v,s,t,TEMPLATES,s.preset)
+            _ => {}
+        }
+    }
+}
+
+fn page(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let width = v.width()
+    let pad: f32 = if width < 700.0 { 12.0 } else { 28.0 }
+    let root = v.style(ui.Style { bg: .Some(t.bg), animate: true })
+    v.col("app",ui.Box { h: .Fill, style: root }) { mut v =>
+        header(mut v,s,t)
+        if s.installer.path != "" {
+            installer_page(mut v,s,t)
+            return
+        }
+        v.row("nav",ui.Box { pad: ui.Insets { left: pad, top: 16.0 } }) { mut v => tabs(mut v,s,t) }
+        v.scroll(if s.history { "historyRoot" } else if s.settings { "settingsRoot" } else { "root" },ui.Box { h: .Fill, pad: ui.Insets.xy(pad,20.0), gap: 20.0 }) { mut v =>
+            if s.settings {
+                preferences(mut v,s,t)
+            } else if s.history {
+                v.col("past",ui.Box { style: t.card, gap: 12.0 }) { mut v =>
+                    v.text("historyTitle","Run history",t.title)
+                    v.text_box("retention","Last 20 runs in this session. Closing the app clears history.",.Fill,.Hug,t.quiet)
+                    if s.runs.len() > 0 { v.button_styled("clear","Clear history",t.button,.Clear) }
+                    for n in 0..s.runs.len() {
+                        let i = s.runs.len()-1-n
+                        let r = s.runs[i]
+                        let a = stats(r)
+                        let detail = if r.mode == MONITOR { "${r.rows.len()} checks" } else { "${r.rows.len()+r.warm_rows.len()}/${r.count}" }
+                        let tail = if r.stopped { "Stopped" } else { "p95 ${latency(a.p95)}" }
+                        let entry = v.style(ui.Style { bg:.Some(t.field),hover_bg:.Some(ui.Color.over_srgb(t.field,t.ink,0.08)),
+                            pad:ui.Insets.xy(16.0,12.0),radius:14.0 })
+                        v.col("run$i",ui.Box { style:entry,gap:6.0 }) { mut v =>
+                            v.text_box("target",r.target,.Fill,.Hug,t.text)
+                            v.text_box("summary","${MODES[r.mode]}   ·   $detail   ·   $tail",.Fill,.Hug,t.quiet)
+                        }
+                        v.on_click(.Previous(i))
+                        v.describe_label("Open run ${i+1}  ${r.target}")
+                        v.cursor(.Pointer)
+                    }
+                }
+            } else {
+                if s.running || s.runs.len() == 0 || s.editing { setup(mut v,s,t,width) }
+                if s.notice != "" { v.text_box("notice",s.notice,.Fill,.Hug,t.text) }
+                results(mut v,s,t,width-pad*2.0)
+            }
+        }
+        v.key(ui.KeyIn.Escape,ui.Mods {},.Cancel)
+    }
+}

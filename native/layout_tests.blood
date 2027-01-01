@@ -1,0 +1,162 @@
+namespace bench
+
+test "all dropdowns float above a stable form and accept pointer selection" {
+    provide { Windows } {
+        for width in [480.0f32,700.0f32,980.0f32,1160.0f32] {
+            let height:f32 = if width == 480.0 { 440.0 } else { 860.0 }
+            for kind in 1..4u64 {
+                let s = State { details:true,light:width < 900.0 }
+                let sh = ui.FakeShell {}
+                let scene = ui.Scene.open<Msg>(512,width,height)
+                let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+                let window = ui.key("window")
+                let config = window.child("app").child("root").child("config")
+                let field = config.child("request").child("url")
+                let trigger = if kind == 1 { config.child("request").child("method") }
+                    else { config.child("head").child(if kind == 2 { "mode" } else { "template" }) }
+                let assert .Some(button) = scene.rect_of(trigger)
+                let assert .Some(before) = scene.rect_of(field)
+                let assert .Some(form) = scene.rect_of(config)
+                let x = button.x+15.0
+                let y = button.y+15.0
+                scene.input_with(mut s,.Down { x:x,y:y },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                scene.input_with(mut s,.Up { x:x,y:y },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                assert s.menu == kind
+                let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+                let assert .Some(after) = scene.rect_of(field)
+                let assert .Some(open) = scene.rect_of(config)
+                assert before.x == after.x && before.y == after.y && before.w == after.w && form.h == open.h
+                let panel = window.child("menu").child("frame").child("panel")
+                let assert .Some(box) = scene.rect_of(panel)
+                assert box.x >= 10.0 && box.x+box.w <= width-10.0
+                assert box.y >= 36.0 && box.y+box.h <= height-10.0
+                assert box.x == button.x && box.y == button.y+button.h+6.0
+                let assert .Some(item) = scene.rect_of(panel.child("item1"))
+                let px = item.x+20.0
+                let py = item.y+12.0
+                scene.input_with(mut s,.Down { x:px,y:py },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                scene.input_with(mut s,.Up { x:px,y:py },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                assert s.menu == 0
+                assert (kind == 1 && s.method == 1) || (kind == 2 && s.mode == 1) || (kind == 3 && s.preset == 1)
+            }
+        }
+    }
+}
+
+test "dropdown dismissal blocks background clicks and keyboard navigation selects the next mode" {
+    let s = State {}
+    let scene = ui.Scene.open<Msg>(512,1160.0,860.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+    let button = ui.key("window").child("app").child("root").child("config").child("head").child("mode")
+    provide { Windows } {
+        for attempt in 0..3u64 {
+            scene.input_with(mut s,.Activate { id:button },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+            let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+            assert s.menu == 2
+            if attempt == 0 {
+                scene.input_with(mut s,.Down { x:250.0,y:66.0 },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                scene.input_with(mut s,.Up { x:250.0,y:66.0 },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                assert !s.history && !s.settings
+            } else if attempt == 1 {
+                scene.input_with(mut s,.Key { key:.Escape },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+            } else {
+                scene.input_with(mut s,.Key { key:.Down },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+                scene.input_with(mut s,.Key { key:.Enter },draw,
+                    { mut state, move msg, move cmds => update(mut state,move msg,mut cmds); move cmds })
+                assert s.mode == 1
+            }
+            assert s.menu == 0
+            let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+        }
+    }
+}
+
+test "request form spacing across all modes at layout breakpoints" {
+    let sh = ui.FakeShell {}
+    let root = ui.key("window").child("app").child("root")
+    let config = root.child("config")
+    for width in [480.0f32,659.0f32,660.0f32,680.0f32,681.0f32,700.0f32,701.0f32,850.0f32,901.0f32,1024.0f32,1160.0f32,1600.0f32] {
+        for mode in 0..9u64 {
+            let s = State { mode:mode,method:if mode == MONITOR { 0 } else { 1 },light:mode%2 == 1,details:true,confirm:true }
+            let scene = ui.Scene.open<Msg>(512,width,1400.0)
+            let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+            let assert .Some(card) = scene.rect_of(config)
+            let assert .Some(head) = scene.rect_of(config.child("head"))
+            let assert .Some(request) = scene.rect_of(config.child("request"))
+            let assert .Some(url) = scene.rect_of(config.child("request").child("url"))
+            let assert .Some(limits) = scene.rect_of(config.child("limits"))
+            let assert .Some(confirm) = scene.rect_of(config.child("confirmation"))
+            assert card.x >= 12.0 && card.x+card.w <= width-12.0
+            assert head.x == card.x+20.0 && head.y == card.y+20.0
+            assert request.y == head.y+head.h+16.0 && request.h == 44.0
+            assert limits.y == request.y+request.h+16.0 && limits.h == 40.0
+            assert url.w >= 200.0 && url.h == 44.0
+            assert std.f32.abs(confirm.y+confirm.h+20.0-card.y-card.h) < 0.01
+            if mode != MONITOR {
+                let assert .Some(method) = scene.rect_of(config.child("request").child("method"))
+                let assert .Some(template) = scene.rect_of(config.child("head").child("template"))
+                assert method.x+method.w+12.0 == url.x
+                assert template.x+template.w == head.x+head.w
+            }
+        }
+    }
+}
+
+test "installer keeps actions visible for a long path and installation failure" {
+    let sh = ui.FakeShell {}
+    for i in 0..4u64 {
+        let s = State { installer:Installer { path:"C:/Users/Account with a long user name/AppData/Local/Programs/API Bench",complete:i==1,failed:i==2,busy:i==3 } }
+        let scene = ui.Scene.open<Msg>(512,540.0,420.0)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+        let key = ui.key("window").child("app").child("setup")
+        let assert .Some(bottom) = scene.rect_of(key.child(if i==3 { "progress" } else { "buttons" }))
+        assert bottom.y+bottom.h <= 396.0
+        let assert .Some(options) = scene.rect_of(key.child("options"))
+        assert options.y+options.h+16.0 <= bottom.y
+    }
+}
+
+test "dashboard, plot, distribution, response status and log respect gutters in both layouts" {
+    let sh = ui.FakeShell {}
+    let root = ui.key("window").child("app").child("root")
+    for width in [480.0f32,700.0f32,944.0f32,945.0f32,956.0f32,957.0f32,1160.0f32,1600.0f32] {
+        let pad:f32 = if width < 700.0 { 12.0 } else { 28.0 }
+        for kind in 0..13u64 {
+            let s = State { light:kind%2==1,series:kind,log:true,pinned:2,filter:1 }
+            let r = Run { count:4, target:"GET /orders" }
+            for i in 1..5u64 {
+                r.rows.push(Sample { id:i,us:10000*i,headers:5000,elapsed:i*50000,status:if i==4 { 429 } else { 200 } })
+            }
+            s.runs.push(move r)
+            let scene = ui.Scene.open<Msg>(512,width,2800.0)
+            let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw)
+            let charts = if width > 944.0 { root.child("charts") } else { root }
+            let assert .Some(plot) = scene.rect_of(charts.child("plot"))
+            let assert .Some(dist) = scene.rect_of(charts.child("dist"))
+            let assert .Some(status) = scene.rect_of(root.child("status"))
+            let assert .Some(log) = scene.rect_of(root.child("requests"))
+            let assert .Some(button) = scene.rect_of(root.child("requests").child("line0").child("select"))
+            assert plot.x == pad && status.x == pad && log.x == pad
+            assert dist.x+dist.w <= width-pad+0.01 && status.x+status.w <= width-pad+0.01
+            assert button.x+button.w <= log.x+log.w-19.99
+            if width > 944.0 {
+                assert plot.y == dist.y && plot.x+plot.w+20.0 == dist.x
+            } else {
+                assert dist.y >= plot.y+plot.h+19.99
+            }
+            assert status.y >= dist.y+dist.h+19.99 && status.y >= plot.y+plot.h+19.99
+            assert log.y >= status.y+status.h+39.99
+        }
+    }
+}

@@ -1,0 +1,311 @@
+namespace bench
+
+@repr(C) @derive(Copy)
+struct Sample {
+    id: u64 = 0
+    limit: u64 = 0
+    status: u64 = 0
+    bytes: u64 = 0
+    us: u64 = 0
+    elapsed: u64 = 0
+    error: u64 = 0
+    headers: u64 = 0
+    sent: u64 = 0
+    stamp: u64 = 0
+    phase: u64 = 0
+}
+
+extern service Windows {
+    fn setup(mut path: [u8], mut shortcut: bool) -> u64 = "bench_setup"
+    fn install(begin: bool, shortcut: bool) -> u64 = "bench_install"
+    fn titlebar(host: u64) = "bench_titlebar"
+    fn logo(mut out: [u8]) -> bool = "bench_logo"
+    fn light() -> bool = "bench_light"
+    fn theme(host: u64, light: bool) -> bool = "bench_theme"
+    fn open(url: [u8], verb: [u8], headers: [u8], data: [u8], timeout: u64, fresh: bool) -> u64 = "bench_open"
+    fn restore(mut url: [u8], mut method: u64, mut period: u64, mut timeout: u64) -> u64 = "bench_restore"
+    fn monitor(url: [u8], method: u64, period: u64, timeout: u64, resume: bool) -> bool = "bench_monitor"
+    fn forget() -> bool = "bench_forget"
+    fn launch(first: u64, last: u64, limit: u64, interval: u64, payload: u64, duration: u64) -> bool = "bench_launch"
+    fn read(mut sample: Sample) -> bool = "bench_read"
+    fn idle() -> bool = "bench_idle"
+    fn stop() = "bench_stop"
+    fn close() = "bench_close"
+    fn save(csv: [u8]) -> u64 = "bench_save"
+    fn font(mut out: [u8]) -> u64 = "bench_font"
+    fn token() -> bool = "bench_token"
+    fn clear_token() = "bench_clear_token"
+    fn clock() -> u64 = "bench_clock"
+    fn take() -> u64 = "bench_take"
+    fn wait(until: u64) -> bool = "bench_wait"
+    fn fetch(mut sample: Sample) = "bench_fetch"
+    fn emit(sample: Sample) = "bench_emit"
+}
+
+@export("bench_worker")
+pub fn worker(limit: u64, interval: u64) needs { Windows } {
+    loop {
+        let id = Windows.take()
+        if id == 0 { break }
+        if interval > 0 && !Windows.wait((id - 1) * interval) { break }
+        let start = Windows.clock()
+        let row = Sample { id: id, limit: limit }
+        Windows.fetch(mut row)
+        row.elapsed = Windows.clock()
+        row.us = row.elapsed - start
+        Windows.emit(row)
+    }
+}
+
+const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+const REPEAT: u64 = 4
+const BURST: u64 = 5
+const PAYLOAD: u64 = 6
+const SOAK: u64 = 7
+const MONITOR: u64 = 8
+const MODES: [str; 9] = ["Fixed concurrency", "Ramp up", "Paced requests", "Fresh connections",
+    "Repeat trials", "Burst & recovery", "Payload scaling", "Soak test", "Monitor"]
+const TEMPLATES: [str; 5] = ["Custom request", "GET · JSON", "POST · JSON", "GraphQL query", "SQL over HTTP"]
+
+struct Run {
+    target: str = ""
+    mode: u64 = 0
+    concurrency: u64 = 1
+    count: u64 = 0
+    rate: u64 = 0
+    warm: u64 = 0
+    trials: u64 = 1
+    sizes: [u64; 3] = [0; 3]
+    timeout: u64 = 0
+    duration: u64 = 0
+    warm_rows: Vec<Sample> = std.Vec.new<Sample>()
+    stopped: bool = false
+    rows: Vec<Sample> = std.Vec.new<Sample>()
+}
+
+struct State {
+    installer: Installer = Installer {}
+    logo: ui.ImageId = ui.ImageId.none()
+    host: u64 = 0
+    light: bool = false
+    menu: u64 = 0
+    anchor: ui.Rect = ui.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    preset: u64 = 0
+    method: u64 = 0
+    mode: u64 = 0
+    url: str = ""
+    count: str = "50"
+    concurrency: str = "1"
+    timeout: str = "10"
+    rate: str = "10"
+    warm: str = "2"
+    trials: str = "3"
+    sizes: str = "128,1024,8192"
+    duration: str = "60"
+    period: str = "30"
+    resume: bool = false
+    hover: u64 = 0
+    pinned: u64 = 0
+    series: u64 = 0
+    filter: u64 = 0
+    log_filter: u64 = 0
+    compare: bool = false
+    zoom: bool = false
+    headers: str = ""
+    body: str = ""
+    token: bool = false
+    details: bool = false
+    editing: bool = false
+    history: bool = false
+    settings: bool = false
+    log: bool = false
+    page: u64 = 0
+    selected: u64 = 0
+    confirm: bool = false
+    notice: str = ""
+    runs: Vec<Run> = std.Vec.new<Run>()
+    running: bool = false
+    stage: u64 = 0
+}
+
+fn number(s: str) -> u64 { std.num.parse_u64(s.trim()) ?? 0 }
+fn stages(r: Run) -> u64 {
+    if r.mode == REPEAT { return r.trials + 1 }
+    if r.mode == BURST || r.mode == PAYLOAD { return 3 }
+    if r.mode != 1 { 1 } else if r.concurrency < 4 { r.concurrency } else { 4 }
+}
+fn stage_limit(r: Run, n: u64) -> u64 {
+    if r.mode == BURST && n != 1 { return 1 }
+    if r.mode != 1 { return r.concurrency }
+    let total = stages(r)
+    if total == 1 { r.concurrency } else { 1 + n * (r.concurrency - 1) / (total - 1) }
+}
+fn validate(s: State) -> str {
+    let count = number(s.count)
+    let limit = number(s.concurrency)
+    if s.mode != MONITOR && (count < 1 || count > 1000) { return "Choose 1–1,000 requests." }
+    if s.mode != MONITOR && (limit < 1 || limit > 20) { return "Concurrency must be between 1 and 20." }
+    if number(s.timeout) < 1 || number(s.timeout) > 120 { return "Timeout must be between 1 and 120 seconds." }
+    if s.mode == MONITOR {
+        if s.method != 0 && s.method != 5 { return "Monitoring requires GET or HEAD." }
+        if number(s.period) < 5 || number(s.period) > 3600 { return "Choose an interval of 5–3600 seconds." }
+        if s.url.contains("?") || s.url.contains("@") || s.url.len() >= 2048 || s.headers != "" || s.token || s.body != "" {
+            return "Monitoring requires a public URL without a query, credentials, headers or body."
+        }
+    }
+    if s.mode == REPEAT {
+        let warm = number(s.warm)
+        let trials = number(s.trials)
+        if warm == 0 || warm >= count || trials < 2 || trials > 10 || trials > count - warm {
+            return "Use at least one warm-up and 2–10 trials within the total request count."
+        }
+    }
+    if s.mode == BURST && (limit < 2 || count < 3*limit) { return "Burst requires concurrency ≥ 2 and at least 3 requests per worker." }
+    if s.mode == PAYLOAD {
+        if s.method != 1 && s.method != 2 && s.method != 3 { return "Select POST, PUT or PATCH for payload scaling." }
+        if s.body != "" { return "Clear the request body first. Payload scaling sends generated text." }
+        let sizes = s.sizes.split(",")
+        if sizes.len() != 3 || count < 3 { return "Enter three byte sizes separated by commas and at least three requests." }
+        for size in sizes {
+            if number(size) == 0 || number(size) > 1048576 { return "Payload sizes must be 1–1048576 bytes." }
+        }
+    }
+    if s.mode == SOAK && (number(s.duration) < 1 || number(s.duration) > 3600) { return "Set a duration from 1 to 3600 seconds." }
+    if (s.mode == 2 || s.mode == SOAK) && (number(s.rate) < 1 || number(s.rate) > 100) { return "Choose 1–100 requests per second." }
+    if s.mode == 1 && (limit < 2 || count < limit * stages(Run { mode: 1, concurrency: limit })) {
+        return "Ramp up needs concurrency of 2 or more and enough requests to fill each stage."
+    }
+    if s.url == "" { return "Enter an HTTP or HTTPS address." }
+    if s.url.contains("#") || s.url.contains("\r") || s.url.contains("\n") { return "Remove fragments or line breaks from the address." }
+    if s.headers.len() + s.body.len() + s.url.len() > 1048576 { return "Request configuration exceeds 1 MiB." }
+    ""
+}
+
+fn stage_end(r: Run, stage: u64) -> u64 {
+    if r.mode == REPEAT {
+        return r.warm + stage*(r.count-r.warm)/r.trials
+    }
+    (stage + 1) * r.count / stages(r)
+}
+
+fn launch(r: Run, stage: u64) -> bool needs { Windows } {
+    let interval = if r.mode == 2 || r.mode == SOAK { (1000000+r.rate-1) / r.rate } else { 0 }
+    let first = if stage == 0 { 1u64 } else { 1 + stage_end(r,stage-1) }
+    let last = stage_end(r,stage)
+    let size = if r.mode == PAYLOAD { r.sizes[stage] } else { 0 }
+    Windows.launch(first,last,stage_limit(r,stage),interval,size,r.duration)
+}
+
+fn start(mut s: State) needs { Windows } {
+    s.notice = validate(s)
+    if s.notice != "" { return }
+    if !s.confirm && (s.mode == MONITOR || (s.method != 0 && s.method != 5 && s.method != 6)) {
+        s.confirm = true
+        return
+    }
+    s.confirm = false
+    let body = if s.method == 0 || s.method == 5 { "" } else { s.body.clone() }
+    let status = Windows.open(s.url, METHODS[s.method], s.headers, body, number(s.timeout), s.mode == 3)
+    if status != 0 {
+        s.notice = if status == 1 { "Use an HTTP or HTTPS URL without credentials." }
+        else if status == 2 { "Check header names, duplicates and reserved headers." }
+        else { "Could not initialize Windows HTTP." }
+        return
+    }
+    let target = std.text.split(s.url, "?")
+    let run = Run { target: "${METHODS[s.method]} ${target[0]}", count: number(s.count),
+                mode: s.mode, concurrency: number(s.concurrency), timeout: number(s.timeout) }
+    if s.mode == 2 || s.mode == SOAK { run.rate = number(s.rate) }
+    if s.mode == SOAK { run.duration = number(s.duration) }
+    if s.mode == REPEAT { run.warm = number(s.warm); run.trials = number(s.trials) }
+    if s.mode == PAYLOAD {
+        let sizes = s.sizes.split(",")
+        for j in 0..3u64 { run.sizes[j] = number(sizes[j]) }
+    }
+    if s.mode == MONITOR {
+        run.concurrency = 1
+        run.count = 1
+        run.rate = number(s.period)
+        if !Windows.monitor(s.url,s.method,run.rate,run.timeout,s.resume) {
+            Windows.close()
+            s.notice = "Could not save monitor. Check whether another window is already monitoring."
+            return
+        }
+    }
+    if !launch(run, 0) {
+        if s.mode == MONITOR { let _ = Windows.forget() }
+        Windows.close()
+        s.notice = "Unable to start the HTTP workers."
+        return
+    }
+    if s.runs.len() == 20 { let _ = s.runs.remove(0) ?? Run {} }
+    s.selected = s.runs.len()
+    s.runs.push(move run)
+    reset_chart(mut s)
+    s.stage = 0
+    s.running = true
+}
+
+fn tick(mut s: State) needs { Windows } {
+    let ix = s.selected
+    let idle = Windows.idle()
+    let row = Sample {}
+    while Windows.read(mut row) {
+        row.phase = s.stage
+        if s.mode == MONITOR && s.runs[ix].rows.len() == 240 {
+            let _ = s.runs[ix].rows.remove(0) ?? Sample {}
+            if s.pinned > 0 { s.pinned -= 1 }
+        }
+        if s.mode == REPEAT && s.stage == 0 { s.runs[ix].warm_rows.push(row) }
+        else { s.runs[ix].rows.push(row) }
+    }
+    if !idle { return }
+    if s.mode == MONITOR && !s.runs[ix].stopped {
+        let _ = Windows.forget()
+        s.runs[ix].stopped = true
+        s.notice = "Monitoring stopped because Windows could not save the latest check."
+    }
+    s.stage += 1
+    if !s.runs[ix].stopped && s.stage < stages(s.runs[ix]) {
+        if launch(s.runs[ix], s.stage) { return }
+        s.notice = "Could not start next stage."
+        s.runs[ix].stopped = true
+    }
+    Windows.close()
+    s.running = false
+}
+
+fn decimal(n: u64) -> str {
+    let frac = n % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    "${n / 100}.${pad}${frac}"
+}
+
+fn append_csv(mut csv: str, row: Sample, warm: bool) {
+    let download = if row.headers > 0 && row.us >= row.headers { row.us-row.headers } else { 0 }
+    csv.push("${row.id},${row.limit},${row.status},${row.error},${decimal(row.us/10)},${row.bytes},${decimal(row.elapsed/10)},${row.phase+1},$warm,${decimal(row.headers/10)},${decimal(download/10)},${row.sent},${row.stamp}\r\n")
+}
+
+fn export_csv(r: Run) -> str needs { Windows } {
+    let csv = "request,concurrency_limit,status,error,latency_ms,body_bytes,elapsed_ms,phase,warmup,headers_ms,download_ms,sent_bytes,unix_ms\r\n"
+    for row in r.warm_rows { append_csv(mut csv,row,true) }
+    for row in r.rows { append_csv(mut csv,row,false) }
+    match Windows.save(csv) { 1 => "CSV saved.", 2 => "Unable to save CSV.", _ => "" }
+}
+
+fn restore_monitor(mut s: State) needs { Windows } {
+    let url: [u8; 2048] = [0; 2048]
+    let period: u64 = 0
+    let timeout: u64 = 0
+    let n = Windows.restore(mut url,mut s.method,mut period,mut timeout)
+    if n == 0 { return }
+    s.url = std.text.from_utf8_lossy(url[..n])
+    s.period = "$period"
+    s.timeout = "$timeout"
+    s.mode = MONITOR
+    s.resume = true
+    s.confirm = true
+    start(mut s)
+    s.resume = false
+    s.confirm = false
+}

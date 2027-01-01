@@ -1,0 +1,357 @@
+namespace bench
+
+struct Stats {
+    avg: u64 = 0
+    p05: u64 = 0
+    p95: u64 = 0
+    p99: u64 = 0
+    limited: u64 = 0
+    sent: u64 = 0
+    step: u64 = 0
+    peak: u64 = 0
+    speed: u64 = 0
+    success: u64 = 0
+    elapsed: u64 = 0
+    bins: [u64; 5] = [0; 5]
+    codes: Vec<u64> = std.Vec.new<u64>()
+    counts: Vec<u64> = std.Vec.new<u64>()
+}
+
+fn stats(r: Run) -> Stats {
+    let a = Stats {}
+    let n = r.rows.len()
+    if n == 0 { return move a }
+    let times = std.Vec.new<u64>()
+    for row in r.rows {
+        a.avg += row.us
+        a.sent += row.sent
+        if row.status == 429 { a.limited += 1 }
+        if row.status >= 200 && row.status < 300 { a.success += 1 }
+        if row.elapsed > a.elapsed { a.elapsed = row.elapsed }
+        times.push(row.us)
+        let code = sample_code(row)
+        let i: u64 = 0
+        while i < a.codes.len() && a.codes[i] != code { i += 1 }
+        if i == a.codes.len() { a.codes.push(code); a.counts.push(0) }
+        a.counts[i] += 1
+    }
+    times.sort()
+    a.avg /= n
+    a.p05 = times[(n*5 + 99)/100 - 1]
+    a.p99 = times[(n*99 + 99)/100 - 1]
+    a.p95 = times[(n * 95 + 99) / 100 - 1]
+    a.peak = times[n - 1]
+    if r.warm_rows.len() > 0 && a.elapsed > r.warm_rows[r.warm_rows.len()-1].elapsed {
+        a.elapsed -= r.warm_rows[r.warm_rows.len()-1].elapsed
+    }
+    if a.elapsed > 0 { a.speed = n * 100000000 / a.elapsed }
+    a.success = a.success * 10000 / n
+    a.step = (a.peak / 5 + 1)
+    if a.step >= 10000 { a.step = (a.step + 999) / 1000 * 1000 }
+    for us in times { a.bins[us / a.step] += 1 }
+    move a
+}
+
+fn sample_code(row: Sample) -> u64 {
+    if row.status == 0 { 1000 + row.error } else { row.status }
+}
+
+fn digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn utc(stamp: u64) -> str {
+    let seconds = stamp / 1000
+    "${digits(seconds/3600%24)}:${digits(seconds/60%60)}:${digits(seconds%60)} UTC"
+}
+
+fn complete(r: Run) -> bool {
+    !r.stopped && r.mode != MONITOR && r.rows.len() > 0 &&
+        (r.mode == SOAK || r.rows.len()+r.warm_rows.len() == r.count)
+}
+
+fn baseline(s: State) -> u64 {
+    let r = s.runs[s.selected]
+    if s.running || !complete(r) { return 0 }
+    let i = s.selected
+    while i > 0 {
+        let b = s.runs[i-1]
+        if complete(b) && r.target == b.target && r.mode == b.mode &&
+            r.concurrency == b.concurrency && r.count == b.count && r.rate == b.rate &&
+            r.timeout == b.timeout && r.duration == b.duration && r.trials == b.trials &&
+            r.warm == b.warm && r.sizes == b.sizes { return i }
+        i -= 1
+    }
+    0
+}
+
+fn change(value: u64, old: u64, unit: str) -> str {
+    let sign = if value > old { "+" } else if value < old { "−" } else { "" }
+    let diff = if value > old { value-old } else { old-value }
+    let delta = "$sign${decimal(diff)} $unit"
+    if old == 0 { "$delta   (zero baseline)" } else { "$delta   ($sign${decimal(diff*10000/old)}%)" }
+}
+
+fn compare_runs(mut v: ui.View<Msg>, a: Stats, previous: Run, t: Palette) {
+    let b = stats(previous)
+    v.col("changes",ui.Box { style:t.card,gap:10.0 }) { mut v =>
+        v.text("heading","Change from previous matching run",t.title)
+        v.text("p95","p95 latency     ${change(a.p95/10,b.p95/10,"ms")}",t.text)
+        v.text("speed","Throughput     ${change(a.speed,b.speed,"req/s")}",t.text)
+        v.text("success","Success rate     ${change(a.success,b.success,"pp")}",t.text)
+        v.text_box("match","Matches method, path and load settings. Query, headers and body may differ.",.Fill,.Hug,t.quiet)
+    }
+}
+
+fn phases(mut v: ui.View<Msg>, r: Run, t: Palette, width: f32) {
+    let count = if r.mode == SOAK { 4u64 } else { stages(r) }
+    let span = if r.mode == SOAK { r.duration*250000 } else { 1u64 }
+    v.col("phases",ui.Box { style:t.card,gap:15.0 }) { mut v =>
+        v.text("heading",if r.mode == SOAK { "By start time" } else { "Phase results" },t.title)
+        if r.warm_rows.len() > 0 { v.text("warm","${r.warm_rows.len()} warm-up requests excluded",t.quiet) }
+        for i in 0..count {
+            let part = Run {}
+            let origin: u64 = 0
+            for row in r.rows {
+                let start = if row.elapsed >= row.us { row.elapsed-row.us } else { 0 }
+                let index = if r.mode == SOAK { start/span } else { row.phase }
+                if index == i {
+                    if part.rows.len() == 0 || start < origin { origin = start }
+                    part.rows.push(row)
+                }
+            }
+            if part.rows.len() == 0 { continue }
+            let a = stats(part)
+            let name = if r.mode == BURST { ["Baseline","Burst","Recovery"][i] }
+                else if r.mode == REPEAT { "Trial $i" }
+                else if r.mode == PAYLOAD { "${r.sizes[i]} B" }
+                else if r.mode == SOAK { "${decimal(i*span/10000)} – ${decimal((i+1)*span/10000)} s" }
+                else { "${stage_limit(r,i)} in flight" }
+            let extra = if r.mode == PAYLOAD && a.elapsed > origin { "   ·   ${a.sent*1000000/(a.elapsed-origin)} B/s" } else { "" }
+            v.row("phase$i",ui.Box { align:.Center,gap:10.0 }) { mut v =>
+                v.text_box("name",name,.Fixed { pt: if width < 660.0 { 108.0 } else { 165.0 } },.Hug,t.text)
+                v.text_box("stats","${part.rows.len()} requests   ·   p95 ${latency(a.p95)}   ·   ${decimal(a.success)}% success   ·   ${a.limited} HTTP 429$extra",.Fill,.Hug,t.quiet)
+            }
+        }
+    }
+}
+
+fn label(code: u64) -> str {
+    match code {
+        200 => "200 OK", 201 => "201 Created", 204 => "204 No Content"
+        400 => "400 Bad Request", 401 => "401 Unauthorized", 403 => "403 Forbidden"
+        404 => "404 Not Found", 429 => "429 Rate limited", 500 => "500 Server error"
+        13002 => "Timeout", 13007 => "DNS failed", 13029 => "Connection failed"
+        13175 => "TLS failed"
+        _ => if code >= 1000 { "WinHTTP ${code - 1000}" } else { "$code" }
+    }
+}
+
+fn metric(mut v: ui.View<Msg>, key: str, value: str, tint: ui.Color, t: Palette, kind: u64, active: u64) {
+    let surface = v.style(ui.Style { bg: .Some(if active == kind { ui.Color.over_srgb(t.panel,tint,0.09) } else { t.panel }),
+        radius: 13.0,pad:ui.Insets.xy(16.0,13.0),hover_bg:.Some(t.field),animate:true,
+        border_w:1.0,border:.Some(if active == kind { tint } else { t.panel }) })
+    let font = v.style(ui.Style { color: .Some(t.ink), font: ui.Font.sized(23.0,ui.FACE_REGULAR) })
+    let caption = v.style(ui.Style { color: .Some(tint), font: ui.Font.sized(14.0,ui.FACE_REGULAR) })
+    v.col(key,ui.Box { gap: 7.0, style: surface }) { mut v =>
+        v.text("label",key,caption)
+        v.text("value",value,font)
+    }
+    v.on_click(.Series(kind,0))
+    v.describe_label("Show $key chart, $value")
+    v.cursor(.Pointer)
+}
+
+fn trace_options(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    let options = [TOTAL,HEADERS,DOWNLOAD,RECEIVED,STATUS]
+    let labels = ["Latency","Headers","Body","Bytes","Status"]
+    let compact = v.style(ui.Style { color:.Some(t.muted),font:ui.Font.sized(14.0,ui.FACE_REGULAR),radius:12.0,
+        text_align:.Some(.Center),hover_bg:.Some(t.field),bg:.Some(t.bg) })
+    v.row("traces",ui.Box { gap:6.0,align:.Center }) { mut v =>
+        if width > 680.0 { v.text("label","Per request",t.quiet) }
+        for i in 0..options.len() {
+            let item = options[i]
+            let w = if width > 550.0 { 92.0 } else { (width-24.0)/5.0 }
+            v.button_box("choice$i",labels[i],.Fixed { pt:w },.Fixed { pt:34.0 },if s.series == item { t.active } else { compact },.Series(item,0))
+        }
+    }
+}
+
+fn bar(mut v: ui.View<Msg>, key: str, text: str, count: u64, n: u64, size: f32, ink: ui.Color, t: Palette) {
+    let fraction = count.to_f32()/n.to_f32()
+    let fill = v.style(ui.Style { bg: .Some(ink), radius: 4.0, animate: true })
+    let track = v.style(ui.Style { bg: .Some(t.field), radius: 4.0 })
+    v.col(key,ui.Box { gap: 4.0 }) { mut v =>
+        v.row("caption",ui.Box { align: .Center }) { mut v =>
+            v.text("name",text,t.quiet)
+            v.space()
+            let tenths = (count*1000+n/2)/n
+            let pct = if tenths%10 == 0 { "${tenths/10}%" } else { "${tenths/10}.${tenths%10}%" }
+            v.text("value","$count   ·   $pct",t.text)
+        }
+        let progress = v.spring("fill",fraction,motion.REFLOW)
+        v.row("track",ui.Box { style: track, h: .Fixed { pt: 5.0 } }) { mut v =>
+            if progress > 0.0 {
+                let w: f32 = if size*progress < 2.0 { 2.0 } else if progress > 1.0 { size } else { size*progress }
+                v.rect("value",ui.Box { w: .Fixed { pt: w }, h: .Fill, style: fill })
+            }
+        }
+    }
+}
+
+fn distribution(mut v: ui.View<Msg>, r: Run, a: Stats, t: Palette, width: f32) {
+    v.col("dist",ui.Box { w: .Fixed { pt: width },gap: 28.0,style: t.card }) { mut v =>
+        v.row("title",ui.Box { align:.Center,h:.Fixed { pt:36.0 } }) { mut v =>
+            v.text("heading","Latency distribution",t.title)
+        }
+        for i in 0..5u64 {
+            let range = if a.step%1000 == 0 {
+                "${i*a.step/1000} – <${(i+1)*a.step/1000} ms"
+            } else { "${i*a.step} – <${(i+1)*a.step} µs" }
+            bar(mut v,"bin$i",range,a.bins[i],r.rows.len(),width-40.0,t.teal,t)
+            v.on_click(.Series(BUCKET,i))
+            v.describe_label("Chart share for $range")
+            v.cursor(.Pointer)
+        }
+        v.row("tail",ui.Box { gap:18.0,align:.Center }) { mut v =>
+            v.text("p99","p99   ${latency(a.p99)}",t.quiet)
+            v.on_click(.Series(P99,0))
+            v.cursor(.Pointer)
+            v.space()
+            v.text("peak","Peak   ${latency(a.peak)}",t.quiet)
+            v.on_click(.Series(PEAK,0))
+            v.cursor(.Pointer)
+        }
+    }
+}
+
+fn statuses(mut v: ui.View<Msg>, r: Run, a: Stats, t: Palette, width: f32) {
+    v.col("status",ui.Box { gap: 16.0,style: t.card }) { mut v =>
+        v.text("heading","Response status",t.title)
+        for i in 0..a.codes.len() {
+            let code = a.codes[i]
+            let ink = if code >= 200 && code < 300 { t.green } else if code < 500 { t.gold } else { t.red }
+            bar(mut v,"status$i",label(code),a.counts[i],r.rows.len(),width-40.0,ink,t)
+            v.on_click(.Series(CODE,code))
+            v.describe_label("Chart share for ${label(code)}")
+            v.cursor(.Pointer)
+        }
+    }
+}
+fn results(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
+    if s.runs.len() == 0 { return }
+    let r = s.runs[s.selected]
+    let a = stats(r)
+    let n = r.rows.len()
+    let previous = baseline(s)
+    v.row("heading",ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        if r.mode == MONITOR && s.running {
+            v.text_box("retention","Resumes on launch. Stop to remove saved checks.",.Fill,.Hug,t.quiet)
+        } else {
+            heading(mut v,"title","Results",t.ink)
+            if width > 600.0 { v.text("state",if r.stopped { "Stopped" } else if s.running { "Running" } else { "Completed" },t.quiet) }
+        }
+        v.space()
+        if !s.running { v.button_styled("edit",if s.editing { "Hide setup" } else if width < 600.0 { "Setup" } else { "Request setup" },t.button,.Edit) }
+        if previous > 0 { v.button_styled("compare",if s.compare { "Hide changes" } else { "Compare" },t.button,.Compare) }
+        if (!s.running || r.mode == MONITOR) && n > 0 { v.button_styled("export",if width < 600.0 { "CSV" } else { "Export CSV" },t.button,.Save) }
+    }
+    if !s.running || r.mode != MONITOR {
+        v.text_box("target",r.target,.Fill,.Hug,t.text)
+    }
+    let total = n + r.warm_rows.len()
+    if r.mode == MONITOR {
+        let stamp = if n > 0 { utc(r.rows[n-1].stamp) } else { "Waiting for first check" }
+        let failures: u64 = 0
+        while failures < n {
+            let status = r.rows[n-1-failures].status
+            if status >= 200 && status < 300 { break }
+            failures += 1
+        }
+        let note = if failures == 0 { "Every ${r.rate} s" } else { "Failing for $failures checks" }
+        v.text_box("summary","Last check   $stamp    ·    $n recent checks    ·    $note",.Fill,.Hug,t.quiet)
+    } else if !s.running {
+        let rate = if r.rate > 0 { "    ·    ${r.rate} req/s cap" } else { "" }
+        v.text_box("summary","${MODES[r.mode]}   ·   ${r.concurrency} max in flight$rate   ·   $total/${r.count} requests   ·   ${decimal(a.elapsed/10000)} s",.Fill,.Hug,t.quiet)
+    }
+    if n == 0 { return }
+    if s.compare && previous > 0 { compare_runs(mut v,a,s.runs[previous-1],t) }
+    let avg = latency(a.avg)
+    let p95 = latency(a.p95)
+    let latest = r.rows[n-1]
+    let response = if latest.status > 0 { "HTTP ${latest.status}" } else { label(sample_code(latest)) }
+    let speed = if r.mode == MONITOR { response } else { "${decimal(a.speed)} req/s" }
+    let tint = if r.mode == MONITOR && (latest.status < 200 || latest.status >= 300) { t.red } else { t.gold }
+    let speed_title = if r.mode == MONITOR { "Latest response" } else { "Throughput" }
+    let success = "${decimal(a.success)}%"
+    if width > 900.0 {
+        v.row("metrics",ui.Box { gap: 14.0 }) { mut v =>
+            metric(mut v,"Average latency",avg,t.primary,t,MEAN,s.series)
+            metric(mut v,"p95 latency",p95,t.teal,t,P95,s.series)
+            metric(mut v,speed_title,speed,tint,t,if r.mode == MONITOR { STATUS } else { SPEED },s.series)
+            metric(mut v,"Success rate",success,t.green,t,SUCCESS,s.series)
+        }
+    } else {
+        v.row("timings",ui.Box { gap: 14.0 }) { mut v =>
+            metric(mut v,"Average latency",avg,t.primary,t,MEAN,s.series)
+            metric(mut v,"p95 latency",p95,t.teal,t,P95,s.series)
+        }
+        v.row("rates",ui.Box { gap: 14.0 }) { mut v =>
+            metric(mut v,speed_title,speed,tint,t,if r.mode == MONITOR { STATUS } else { SPEED },s.series)
+            metric(mut v,"Success rate",success,t.green,t,SUCCESS,s.series)
+        }
+    }
+    trace_options(mut v,s,t,width)
+    if width > 888.0 {
+        v.row("charts",ui.Box { gap: 20.0 }) { mut v =>
+            plot(mut v,s,r,a,t,width-400.0)
+            distribution(mut v,r,a,t,340.0)
+        }
+    } else {
+        plot(mut v,s,r,a,t,width-40.0)
+        distribution(mut v,r,a,t,width)
+    }
+    statuses(mut v,r,a,t,width)
+    if r.mode == 1 || (r.mode >= REPEAT && r.mode <= SOAK) { phases(mut v,r,t,width) }
+    v.button_styled("log",if s.log { "Hide request log" } else { "Request log" },t.button,.Log)
+    if s.log {
+        v.col("requests",ui.Box { style: t.card, gap: 10.0 }) { mut v =>
+            let indices = std.Vec.new<u64>()
+            for i in 0..n {
+                let row = r.rows[i]
+                if s.log_filter == 1 && row.status >= 200 && row.status < 300 { continue }
+                if s.log_filter == 2 && row.us < a.p95 { continue }
+                indices.push(i)
+            }
+            v.row("filters",ui.Box { gap:10.0,align:.Center }) { mut v =>
+                let choices = ["All","Failures","At or above p95"]
+                for i in 0..3u64 {
+                    v.button_styled("filter$i",choices[i],if s.log_filter == i { t.active } else { t.button },.LogFilter(i))
+                }
+                if width > 600.0 { v.space(); v.text("total","${indices.len()} requests",t.quiet) }
+            }
+            if indices.len() == 0 { v.text("empty","No matching requests",t.quiet) }
+            let page = if indices.len() == 0 { 0u64 } else if s.page*20 >= indices.len() { (indices.len()-1)/20 } else { s.page }
+            for j in page*20..indices.len() {
+                if j >= page*20+20 { break }
+                let i = indices[j]
+                let row = r.rows[i]
+                let time = if r.mode == MONITOR { utc(row.stamp) } else { "+${decimal(row.elapsed/10000)} s" }
+                v.row("line$i",ui.Box { gap:10.0,align:.Center }) { mut v =>
+                    v.text_box("id","#${row.id}",.Fixed { pt:72.0 },.Hug,t.text)
+                    v.text_box("code",label(sample_code(row)),.Fill,.Hug,t.text)
+                    v.text_box("delay",latency(row.us),.Fixed { pt:112.0 },.Hug,t.text)
+                    if width >= 650.0 { v.text_box("bytes","${row.bytes} B",.Fixed { pt:112.0 },.Hug,t.quiet) }
+                    if width >= 790.0 { v.text_box("time",time,.Fixed { pt:114.0 },.Hug,t.quiet) }
+                    v.button_styled("select",if s.pinned == i+1 { "Unpin" } else { "Inspect" },t.button,.Pin(i+1))
+                }
+                if s.pinned == i+1 {
+                    let download = if row.headers > 0 && row.headers <= row.us { latency(row.us-row.headers) } else { "—" }
+                    v.text_box("detail$i","$time   ·   Headers ${latency(row.headers)}   ·   Body $download   ·   ${row.bytes} B received   ·   ${row.sent} B sent",.Fill,.Hug,t.quiet)
+                }
+            }
+            v.row("pages",ui.Box { gap: 12.0 }) { mut v =>
+                if page > 0 { v.button_styled("back","Previous",t.button,.Page(page-1)) }
+                if page*20+20 < indices.len() { v.button_styled("next","Next",t.button,.Page(page+1)) }
+            }
+        }
+    }
+}

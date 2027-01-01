@@ -1,0 +1,81 @@
+namespace bench
+
+struct Installer {
+    path: str = ""
+    complete: bool = false
+    busy: bool = false
+    failed: bool = false
+    shortcut: bool = false
+    accepted: bool = false
+}
+
+fn Installer.result(i: Installer) -> u8 {
+    if i.complete && i.accepted { 22u8 } else { 0u8 }
+}
+
+fn installer_update(mut i: Installer, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Windows } {
+    if i.busy {
+        if !(msg is .Tick) { return }
+    } else if msg is .Cancel { cmds.quit(); return }
+    else if msg is .Shortcut { i.shortcut = !i.shortcut; return }
+    else if !(msg is .Proceed) { return }
+    else if i.complete { i.accepted = true; cmds.quit(); return }
+    let status = Windows.install(!i.busy,i.shortcut)
+    i.busy = status == 0
+    i.complete = status == 1
+    i.failed = status == 2
+    if i.busy { cmds.after(std.time.millis(100),.Tick) }
+}
+
+fn installer_args() -> Installer needs { Windows } {
+    let args = Installer {}
+    let path: [u8; 4096] = [0; 4096]
+    let n = Windows.setup(mut path,mut args.shortcut)
+    if n > 1 { args.path = std.text.from_utf8_lossy(path[..n-1]) }
+    move args
+}
+
+fn installer_page(mut v: ui.View<Msg>, s: State, t: Palette) {
+    let done = s.installer.complete
+    let busy = s.installer.busy
+    let title = v.style(ui.Style { font: ui.Font.sized(27.0,ui.FACE_USER), color: .Some(t.ink) })
+    let label = v.style(ui.Style { font: ui.Font.sized(14.0,ui.FACE_REGULAR), color: .Some(t.primary) })
+    v.col("setup",ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 16.0 }) { mut v =>
+        v.row("intro",ui.Box { align: .Center, gap: 18.0 }) { mut v =>
+            if s.logo.raw != 0 { v.image("mark",ui.Size { w: 60.0,h: 60.0 },s.logo) }
+            v.col("copy",ui.Box { gap: 5.0 }) { mut v =>
+                v.text("name",if done { "API Bench is ready" } else if busy { "Installing API Bench…" } else { "Install API Bench" },title)
+                v.text("sub",if done { "Find it in your Windows Start menu." } else { "For your Windows account only" },t.quiet)
+            }
+        }
+        v.scroll("options",ui.Box { h:.Fill }) { mut v =>
+            v.col("location",ui.Box { style:t.card,gap:10.0,pad:ui.Insets.all(16.0) }) { mut v =>
+                v.text("label",if done { "Installed in" } else { "Install location" },label)
+                v.text_box("path",s.installer.path,.Fill,.Hug,t.text)
+                if !done && !busy {
+                    ui.kit.divider_h(mut v,"divider",.Dark)
+                    toggle(mut v,"shortcut","Create a desktop shortcut",s.installer.shortcut,t,.Shortcut)
+                }
+            }
+        }
+        if s.installer.failed { v.text_box("failure","Setup failed. Close API Bench and try again.",.Fill,.Hug,t.text) }
+        if busy { v.text("progress","Installing files and shortcuts…",t.quiet); return }
+        v.row("buttons",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.space()
+            v.button_box("cancel",if done { "Close" } else { "Cancel" },.Fixed { pt: 104.0 },.Fixed { pt: 44.0 },t.button,.Cancel)
+            v.button_box("accept",if done { "Open API Bench" } else { "Install" },.Fixed { pt: 156.0 },.Fixed { pt: 44.0 },t.action,.Proceed)
+        }
+    }
+    v.key(ui.KeyIn.Escape,ui.Mods {},.Cancel)
+}
+
+test "installer only launches the app after successful setup and explicit approval" {
+    let i = Installer {}
+    assert i.result() == 0
+    i.accepted = true
+    assert i.result() == 0
+    i.shortcut = true
+    assert i.result() == 0
+    i.complete = true
+    assert i.result() == 22
+}
