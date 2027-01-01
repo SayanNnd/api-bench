@@ -1,59 +1,136 @@
-# API Bench
+<p align="center">
+  <img src="docs/plane.svg" width="88" height="88" alt="API Bench paper plane">
+</p>
+<h1 align="center">API Bench</h1>
+<p align="center">Benchmark HTTP APIs, inspect slow requests and monitor an endpoint from Windows.</p>
+<p align="center">
+  <a href="https://github.com/SayanNnd/api-bench/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/SayanNnd/api-bench?label=release&amp;color=c7a2e0"></a>
+  <a href="https://github.com/SayanNnd/api-bench/actions/workflows/windows.yml"><img alt="Windows build" src="https://github.com/SayanNnd/api-bench/actions/workflows/windows.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/SayanNnd/api-bench/releases/latest/download/API-Bench-Setup.exe"><img alt="Download for Windows x64" src="https://img.shields.io/badge/Windows-x64-efad79?logo=windows&amp;logoColor=white"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/SayanNnd/api-bench/releases/latest/download/API-Bench-Setup.exe"><strong>Download installer</strong></a> ·
+  <a href="#first-run">First run</a> ·
+  <a href="#swarm">SWARM</a> ·
+  <a href="#monitoring">Monitoring</a> ·
+  <a href="#architecture">Architecture</a>
+</p>
 
-A Windows x64 desktop app for measuring HTTP and HTTPS endpoints. Blood drives the interface, benchmark scheduling and metrics. The Windows adapter uses WinHTTP, DirectWrite through Blood UI, and the native Save dialog.
+![Benchmark results showing a pinned request, time to headers, body download time and HTTP status counts](docs/dashboard.png)
 
-![API Bench inspecting a synthetic benchmark](docs/dashboard.png)
+API Bench runs on your own Windows machine. Send a single request, increase concurrency in stages or compare two runs against the same endpoint. Every point in the latency trace represents a completed attempt. Select one to see how long the server took to return headers and how much time remained before the body finished downloading.
 
-## Run
+*Screenshots use synthetic measurements. SWARM, performance targets and slowest-first sorting are available in this source tree after v1.0.0.*
 
-Open **API Bench Setup.exe**. It installs for the current user and adds a Start menu shortcut. Choose whether to add a desktop shortcut and whether to launch after setup. Uninstall from Windows Settings → Apps. The desktop app requires Windows 10 or 11 with Direct3D 12 support. The build is unsigned.
+## First run
 
-Open **Settings** below the title bar to change dark mode. Windows saves the theme for your user account. Drag the title or empty header space to move the window. [Preview setup](docs/setup.png).
+1. Install [API Bench for Windows x64](https://github.com/SayanNnd/api-bench/releases/latest). Windows 10 or 11 and Direct3D 12 are required. The installer is unsigned. You can verify your download against the release’s `SHA256SUMS`.
+2. Choose **Fixed concurrency** and **GET**. Enter an endpoint you have permission to test. Start with **1 request** and **1** for concurrency.
+3. Check the status and response size. Increase the request count to establish a baseline, then change one setting and run again.
+4. Open **History** to revisit a run or **Export CSV** to keep individual measurements.
 
-The [request menus](docs/dropdown.png) open over the form. Use the arrow keys to move between options and Enter to select one. Escape or a click outside the menu closes it without changing the selection.
-
-Enter an endpoint you have permission to measure. Start with one request and concurrency set to one. Pick an HTTP method or an editable JSON, GraphQL or SQL-over-HTTP template. Open **Auth, headers & body** to add a header per row, paste a bearer token from the clipboard or enter a single-line request body. Editing the URL clears the token. Review any manually added credentials before changing targets. POST, PUT, PATCH and DELETE require confirmation.
+For authenticated requests, open **Auth, headers & body**. Paste a bearer token or add one header per row. Editable templates cover JSON, GraphQL and SQL over HTTP. Editing the URL clears a pasted token. Review manually entered headers before changing hosts. POST, PUT, PATCH and DELETE require confirmation.
 
 ## Choose a benchmark
 
-| Mode | What it measures |
+| Question | Mode | How it works |
+| --- | --- | --- |
+| What is normal latency? | Fixed concurrency | Keep a chosen number of requests in flight. |
+| Where does latency start climbing? | Ramp up | Increase concurrency from one worker to the chosen limit in up to four stages. |
+| Can the endpoint sustain a steady rate? | Paced requests | Cap request starts at 1–100 per second. Actual throughput can be lower. |
+| How much does connection reuse help? | Fresh connections | Disable keep-alive and compare with a fixed run. |
+| Does the first request skew the result? | Repeat trials | Exclude warm-up attempts from metrics, then split the remaining budget across 2–10 trials. |
+| Does the endpoint recover after a spike? | Burst & recovery | Compare a single worker before and after a full-concurrency burst. |
+| How does request size affect performance? | Payload scaling | Send generated text bodies at three sizes from 1 byte to 1 MiB using POST, PUT or PATCH. |
+| Does performance drift over time? | Soak test | Limit starts by rate, duration and total count. Compare four time windows. |
+| What do users experience between actions? | [SWARM](#swarm) | Give each virtual user a share of the request budget and a pause after each response. |
+
+The limit is **1,000 total attempts** across all stages, including warm-ups. Concurrency is capped at 20. WinHTTP applies the configured 1–120 second timeout per operation. API Bench also marks requests that exceed the overall deadline as timed out. **Stop** cancels queued work. In-flight calls may take until their timeout to return.
+
+## SWARM
+
+Choose **SWARM**, select GET or HEAD and set **Requests**, **Users** and **Pause (ms)**. Review the destination and total before pressing **Start SWARM**.
+
+With **40 requests**, **4 users** and a **500 ms pause**, each user sends 10 requests. Each waits for its own response before starting its pause. A slow user therefore sends fewer requests per second. The other users continue independently.
+
+- Choose 2–20 users and a pause of 250–60,000 ms. Each user must have at least one request.
+- Requests are assigned round-robin. For 11 requests and 4 users, the split is 3, 3, 3 and 2.
+- All users run on one machine and share the endpoint, credentials and WinHTTP connection pool. Cookies are disabled.
+- **Virtual users** shows each user’s p95, success rate and HTTP 429 count. The chart inspector and CSV identify the user for each request.
+
+<details>
+<summary>View SWARM results by user</summary>
+
+![SWARM results showing per-user latency, success and rate limiting](docs/swarm.png)
+
+</details>
+
+## Read the results
+
+**Latency** includes the request and response body. **p95** is the nearest-rank 95th percentile of measured attempts, including failures. **Throughput** counts completed attempts per second. **Success** counts HTTP 2xx responses. Redirects are recorded without following them.
+
+| Action | What you see |
 | --- | --- |
-| Fixed concurrency | Keep up to 1–20 requests in flight. Use this for a baseline. |
-| Ramp up | Split requests among up to four stages, increasing concurrency from one to the chosen limit. Look for a jump in latency or failures. |
-| Paced requests | Limit starts to 1–100 requests per second. Concurrency and Windows scheduling can reduce the achieved rate. |
-| Fresh connections | Disable HTTP keep-alive. Compare with fixed concurrency on the same endpoint to estimate connection setup cost. |
-| Repeat trials | Exclude the warm-up from metrics and split the remaining budget into 2–10 trials. The CSV marks each warm-up row. |
-| Burst & recovery | Compare a single worker before and after a full-concurrency burst. Each phase gets about a third of the request budget. |
-| Payload scaling | Send generated text at three sizes from 1 byte to 1 MiB using POST, PUT or PATCH. Each phase shows p95 and request-body bytes per second. |
-| Soak test | Set a duration of 1–3,600 seconds, rate and request budget. The first limit reached ends new starts. Results group requests by start time in quarters of the configured duration. |
+| Select a metric card | Running average, p95, throughput or success rate. |
+| Select Headers, Body, Bytes or Status | Per-request timings, response size or status code. Zero status means no HTTP response. |
+| Hover, then click a point | Preview a completion and pin it. Use ← and → to step through requests. Escape releases the pin. |
+| Select a latency bin or status row | The share of completions in that group over the run. |
+| Select Full range | Restore outliers marked by chevrons in a zoomed chart. The distribution always covers the full range. |
+| Open Request log | Filter failures, isolate attempts at or above p95 or sort slowest first. |
 
-Benchmarks accept 1–1,000 requests across all stages and a 1–120 second timeout. WinHTTP applies timeouts per operation. API Bench also marks responses over the total deadline as timed out. Stop cancels queued work. An in-flight Windows network call can take until its timeout to return.
+The horizontal axis follows **completion order**. With concurrent work, request 12 can finish before request 9. Pin a point to see its original ID. Time to headers includes connection setup and request transmission. Body time includes the remaining processing after headers arrive.
 
-## Persistent monitoring
+**Compare** uses the most recent completed run with the same method, URL without query and load settings. Check headers, query and body separately. Stopped runs and monitors are excluded.
 
-Choose **Monitor** from the mode picker, enter a GET or HEAD endpoint and choose an interval of 5–3,600 seconds. Select **Start monitoring** and review the URL before **Save and monitor**. Use a non-sensitive URL with no secrets in the path. Monitoring excludes query strings, credentials, custom headers and request bodies.
+### Performance targets
 
-One monitor runs at a time, including while minimized. Checks never overlap. Closing the app pauses checks. Reopening resumes the saved monitor without replaying missed checks. No Windows service or startup task is installed. Start another benchmark after stopping the monitor.
+In **Settings**, enter a maximum p95 in milliseconds, a minimum success percentage or both. These optional whole-number targets apply to the current session. Changing them rechecks existing results without sending traffic.
 
-The schedule, URL and last 240 checks are encrypted with Windows DPAPI for your account under `HKCU\Software\API Bench\MonitorV1`. The dashboard shows the latest status, consecutive failures, recent 2xx rate and check times in UTC. Export CSV for full timestamps. **Stop monitoring** removes the persisted schedule and checks. Results remain in session history until cleared or closed.
+A 150 ms p95 target can pass even if several requests took longer. Select **Over 150 ms** in the request log to find those attempts. Sorting preserves the chart selection and original CSV order.
 
-[Preview monitoring with synthetic checks](docs/monitor.png)
+## Monitoring
 
-## Read results
+Select **Monitor** to check one GET or HEAD endpoint every 5–3,600 seconds. Review the URL and choose **Save and monitor**. The latest status, consecutive failures and recent success rate appear alongside the latency chart.
 
-Latency covers the request and complete response body. p95 is the nearest-rank 95th percentile across all attempts. Throughput counts completed attempts per second. Success counts HTTP 2xx. The client records redirects without following them.
+![Monitor showing a sequence of HTTP 429 responses and the change in success rate](docs/monitor.png)
 
-Select a summary card to graph the running average, p95, throughput or success rate. **Per request** switches to latency, time to headers, body download time, received bytes or HTTP status. A missing HTTP response is plotted at zero. Select a histogram bin or status row to see its cumulative share. Select p99 or Peak for the running value. Monitor statistics cover the retained checks.
+Checks continue while minimized and never overlap. Closing the app pauses them. Reopening resumes the saved schedule without replaying missed checks. **Stop monitoring** clears the saved schedule and checks, and frees the runner for a benchmark.
 
-Hover to preview a completion. Click or tap to pin it. Moving the pointer previews other samples until you leave the chart, then the pinned selection returns. Use the arrow keys to step between samples and Escape to unpin. The same controls work in **History**. The x-axis shows completion order. Request IDs can differ under concurrency or after warm-up.
+### What stays on disk
 
-When a spike exceeds twice p95 in a series of at least 20 points, the chart can focus on the middle 90% automatically. Chevrons and an off-scale count flag clipped values. Choose **Full range** to include all points. The histogram always covers the full latency range.
+| Data | Retention |
+| --- | --- |
+| Benchmark history | Last 20 runs in memory. Closing the app clears them. History omits query strings, headers, tokens and bodies. |
+| Monitor | URL, schedule and latest 240 checks encrypted for the current Windows account using DPAPI under `HKCU\Software\API Bench\MonitorV1`. Use a URL without secrets. Queries, credentials, custom headers and bodies are excluded. |
+| CSV | Written only when you export. Includes warm-up flags, timings, byte counts, HTTP and Windows errors, timestamps and phase or virtual user. The URL is omitted. |
+| Theme | Dark or light preference saved for the Windows account. |
 
-**Request log** filters by failed requests or latency at or above p95. **Export CSV** includes all attempts, including warm-ups, with request ID, concurrency limit, HTTP status, Windows error, latency, bytes received, elapsed time, phase, warm-up flag, time to headers, remaining download time, request-body bytes and Unix milliseconds. Header time includes connection setup and sending the request. Download time includes final processing. Elapsed time resets when a monitor resumes.
+## Architecture
 
-**Request setup** reopens the current editor. **Compare** appears when an earlier completed run matches the method, URL without query, mode and load settings. It reports p95, throughput and success changes against the most recent match. Check query, body and headers separately. Stopped runs and monitors are excluded.
+[Blood](https://github.com/anomalyco/blood) owns the desktop interface, scheduling and metrics. A small C adapter connects the app to Windows. Network calls run on worker threads so the interface can redraw, inspect samples and accept cancellation while a run is active.
 
-**History** keeps the last 20 runs in memory until you clear them or exit. History omits query strings, headers, tokens and bodies. CSV excludes the target URL. The operating system clipboard can retain pasted tokens.
+```mermaid
+flowchart LR
+    UI["Blood UI"] -->|Run or stop| R["Scheduler"]
+    R -->|Request budget| W["Windows workers"]
+    W --> H["WinHTTP"]
+    H <-->|HTTP or HTTPS| API["Target API"]
+    W -->|Completed samples| Q["Locked queue"]
+    Q -->|UI tick| S["Run history"]
+    S --> M["Metrics and charts"]
+    M --> UI
+    S -->|Export| CSV["CSV file"]
+    W -->|Monitor only| D["DPAPI and registry"]
+    D -->|Resume| R
+```
+
+| Source | Responsibility |
+| --- | --- |
+| [bench.blood](native/bench.blood) · [view.blood](native/view.blood) | Window lifecycle, user actions, request editor, settings and history. |
+| [runner.blood](native/runner.blood) | Validation, worker dispatch, stage budgets, sample collection and CSV encoding. |
+| [windows.c](native/windows.c) | WinHTTP transport, worker threads, timing, synchronization, encrypted storage and Windows dialogs. |
+| [charts.blood](native/charts.blood) · [series.blood](native/series.blood) · [plot.blood](native/plot.blood) | Percentiles, comparisons, per-point series, rendering and inspection. |
+| [installer.blood](native/installer.blood) · [setup.nsi](native/setup.nsi) | Setup interface, per-user installation, shortcuts and uninstall. |
 
 ## Build and test
 

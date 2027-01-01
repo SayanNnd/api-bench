@@ -145,7 +145,7 @@ fn plot(mut v: ui.View<Msg>, s: State, r: Run, a: Stats, t: Palette, width: f32)
         v.col("readout",ui.Box { style: detail, gap: 6.0 }) { mut v =>
             if focus > 0 && focus <= n {
                 let row = r.rows[focus-1]
-                let when = if r.mode == MONITOR { utc(row.stamp) } else { "+${decimal(row.elapsed/10000)} s" }
+                let when = if r.mode == MONITOR { utc(row.stamp) } else if r.mode == SWARM { "User ${row.phase+1}" } else { "+${decimal(row.elapsed/10000)} s" }
                 let prefix = if focus == s.pinned { "Pinned" } else { "Completion" }
                 let value = if (kind == HEADERS || kind == DOWNLOAD) && row.headers == 0 { "Unavailable" } else { reading(kind,values[focus-1]) }
                 v.text_box("selected","$prefix $focus    ·    $value    ·    Request #${row.id}    ·    $when",.Fill,.Hug,t.text)

@@ -52,6 +52,54 @@ fn stats(r: Run) -> Stats {
     move a
 }
 
+fn target_error(s: State) -> str {
+    if s.max_p95 != "" && (number(s.max_p95) == 0 || number(s.max_p95) > 120000) {
+        return "Enter a whole number from 1 to 120000 ms."
+    }
+    if s.min_success != "" && (number(s.min_success) == 0 || number(s.min_success) > 100) {
+        return "Enter a whole percentage from 1 to 100."
+    }
+    ""
+}
+
+fn target_result(s: State, a: Stats) -> (bool,str) {
+    let limit = number(s.max_p95)*1000
+    let slow = limit > 0 && a.p95 > limit
+    let unreliable = a.success < number(s.min_success)*100
+    let result = if slow && unreliable { "Both targets missed" } else if slow { "p95 too high" }
+        else if unreliable { "Success rate too low" } else { "On target" }
+    (!slow && !unreliable,move result)
+}
+
+fn target_summary(mut v: ui.View<Msg>, s: State, r: Run, a: Stats, t: Palette) {
+    if s.max_p95 == "" && s.min_success == "" { return }
+    if target_error(s) != "" {
+        v.text_box("targets","Targets inactive. Check values in Settings.",.Fill,.Hug,t.quiet)
+        return
+    }
+    let limit = number(s.max_p95)*1000
+    let (met,result) = target_result(s,a)
+    let timing = if limit > 0 { "    ·    p95 ≤ ${limit/1000} ms" } else { "" }
+    let rate = if s.min_success != "" { "    ·    Success ≥ ${s.min_success}%" } else { "" }
+    let scope = if r.mode == MONITOR { "Recent checks" } else if r.stopped { "Partial run" }
+        else if s.running { "So far" } else { "Results" }
+    let style = v.style(ui.Style { color:.Some(if met { t.green } else { t.red }),font:ui.Font.sized(14.0,ui.FACE_REGULAR) })
+    v.text_box("targets","$scope    ·    $result$timing$rate",.Fill,.Hug,style)
+}
+
+fn log_indices(r: Run, a: Stats, filter: u64, limit: u64, slowest: bool) -> Vec<u64> {
+    let indices = std.Vec.new<u64>()
+    for i in 0..r.rows.len() {
+        let row = r.rows[i]
+        if filter == 1 && row.status >= 200 && row.status < 300 { continue }
+        if filter == 2 && row.us < a.p95 { continue }
+        if filter == 3 && row.us <= limit { continue }
+        indices.push(i)
+    }
+    if slowest { indices.sort_by_key({ i => a.peak-r.rows[i].us }) }
+    move indices
+}
+
 fn sample_code(row: Sample) -> u64 {
     if row.status == 0 { 1000 + row.error } else { row.status }
 }
@@ -77,7 +125,7 @@ fn baseline(s: State) -> u64 {
         if complete(b) && r.target == b.target && r.mode == b.mode &&
             r.concurrency == b.concurrency && r.count == b.count && r.rate == b.rate &&
             r.timeout == b.timeout && r.duration == b.duration && r.trials == b.trials &&
-            r.warm == b.warm && r.sizes == b.sizes { return i }
+            r.warm == b.warm && r.sizes == b.sizes && r.pause_ms == b.pause_ms { return i }
         i -= 1
     }
     0
@@ -102,10 +150,10 @@ fn compare_runs(mut v: ui.View<Msg>, a: Stats, previous: Run, t: Palette) {
 }
 
 fn phases(mut v: ui.View<Msg>, r: Run, t: Palette, width: f32) {
-    let count = if r.mode == SOAK { 4u64 } else { stages(r) }
+    let count = if r.mode == SWARM { r.concurrency } else if r.mode == SOAK { 4u64 } else { stages(r) }
     let span = if r.mode == SOAK { r.duration*250000 } else { 1u64 }
     v.col("phases",ui.Box { style:t.card,gap:15.0 }) { mut v =>
-        v.text("heading",if r.mode == SOAK { "By start time" } else { "Phase results" },t.title)
+        v.text("heading",if r.mode == SWARM { "Virtual users" } else if r.mode == SOAK { "By start time" } else { "Phase results" },t.title)
         if r.warm_rows.len() > 0 { v.text("warm","${r.warm_rows.len()} warm-up requests excluded",t.quiet) }
         for i in 0..count {
             let part = Run {}
@@ -121,6 +169,7 @@ fn phases(mut v: ui.View<Msg>, r: Run, t: Palette, width: f32) {
             if part.rows.len() == 0 { continue }
             let a = stats(part)
             let name = if r.mode == BURST { ["Baseline","Burst","Recovery"][i] }
+                else if r.mode == SWARM { "User ${i+1}" }
                 else if r.mode == REPEAT { "Trial $i" }
                 else if r.mode == PAYLOAD { "${r.sizes[i]} B" }
                 else if r.mode == SOAK { "${decimal(i*span/10000)} – ${decimal((i+1)*span/10000)} s" }
@@ -270,9 +319,11 @@ fn results(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         v.text_box("summary","Last check   $stamp    ·    $n recent checks    ·    $note",.Fill,.Hug,t.quiet)
     } else if !s.running {
         let rate = if r.rate > 0 { "    ·    ${r.rate} req/s cap" } else { "" }
-        v.text_box("summary","${MODES[r.mode]}   ·   ${r.concurrency} max in flight$rate   ·   $total/${r.count} requests   ·   ${decimal(a.elapsed/10000)} s",.Fill,.Hug,t.quiet)
+        let profile = if r.mode == SWARM { "${r.concurrency} users   ·   ${r.pause_ms} ms pause" } else { "${r.concurrency} max in flight$rate" }
+        v.text_box("summary","${MODES[r.mode]}   ·   $profile   ·   $total/${r.count} requests   ·   ${decimal(a.elapsed/10000)} s",.Fill,.Hug,t.quiet)
     }
     if n == 0 { return }
+    target_summary(mut v,s,r,a,t)
     if s.compare && previous > 0 { compare_runs(mut v,a,s.runs[previous-1],t) }
     let avg = latency(a.avg)
     let p95 = latency(a.p95)
@@ -310,23 +361,24 @@ fn results(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
         distribution(mut v,r,a,t,width)
     }
     statuses(mut v,r,a,t,width)
-    if r.mode == 1 || (r.mode >= REPEAT && r.mode <= SOAK) { phases(mut v,r,t,width) }
+    if r.mode == 1 || r.mode == SWARM || (r.mode >= REPEAT && r.mode <= SOAK) { phases(mut v,r,t,width) }
     v.button_styled("log",if s.log { "Hide request log" } else { "Request log" },t.button,.Log)
     if s.log {
         v.col("requests",ui.Box { style: t.card, gap: 10.0 }) { mut v =>
-            let indices = std.Vec.new<u64>()
-            for i in 0..n {
-                let row = r.rows[i]
-                if s.log_filter == 1 && row.status >= 200 && row.status < 300 { continue }
-                if s.log_filter == 2 && row.us < a.p95 { continue }
-                indices.push(i)
-            }
+            let limit = if target_error(s) == "" { number(s.max_p95)*1000 } else { 0u64 }
+            let filter = if s.log_filter == 3 && limit == 0 { 0u64 } else { s.log_filter }
+            let indices = log_indices(r,a,filter,limit,s.slowest)
             v.row("filters",ui.Box { gap:10.0,align:.Center }) { mut v =>
                 let choices = ["All","Failures","At or above p95"]
                 for i in 0..3u64 {
-                    v.button_styled("filter$i",choices[i],if s.log_filter == i { t.active } else { t.button },.LogFilter(i))
+                    v.button_styled("filter$i",choices[i],if filter == i { t.active } else { t.button },.LogFilter(i))
                 }
-                if width > 600.0 { v.space(); v.text("total","${indices.len()} requests",t.quiet) }
+            }
+            v.row("order",ui.Box { gap:10.0,align:.Center }) { mut v =>
+                if limit > 0 { v.button_styled("over","Over ${limit/1000} ms",if filter == 3 { t.active } else { t.button },.LogFilter(3)) }
+                v.button_styled("slowest","Slowest first",if s.slowest { t.active } else { t.button },.SortLog)
+                v.space()
+                v.text("total","${indices.len()} of $n",t.quiet)
             }
             if indices.len() == 0 { v.text("empty","No matching requests",t.quiet) }
             let page = if indices.len() == 0 { 0u64 } else if s.page*20 >= indices.len() { (indices.len()-1)/20 } else { s.page }
@@ -334,7 +386,7 @@ fn results(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 if j >= page*20+20 { break }
                 let i = indices[j]
                 let row = r.rows[i]
-                let time = if r.mode == MONITOR { utc(row.stamp) } else { "+${decimal(row.elapsed/10000)} s" }
+                let time = if r.mode == MONITOR { utc(row.stamp) } else if r.mode == SWARM { "User ${row.phase+1}" } else { "+${decimal(row.elapsed/10000)} s" }
                 v.row("line$i",ui.Box { gap:10.0,align:.Center }) { mut v =>
                     v.text_box("id","#${row.id}",.Fixed { pt:72.0 },.Hug,t.text)
                     v.text_box("code",label(sample_code(row)),.Fill,.Hug,t.text)
@@ -354,4 +406,39 @@ fn results(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
         }
     }
+}
+
+test "performance targets include equality, exclude warm-up and validate limits" {
+    let s = State { max_p95:"250",min_success:"99" }
+    let r = Run {}
+    r.warm_rows.push(Sample { status:500,us:999000 })
+    for i in 0..100u64 {
+        r.rows.push(Sample { status:if i==0 { 503 } else { 200 },us:if i<5 { 500000 } else { 250000 } })
+    }
+    let a = stats(r)
+    assert target_error(s) == "" && target_result(s,a).0
+    assert log_indices(r,a,3,250000,false).len() == 5
+    s.min_success = "100"
+    assert target_result(s,a).1 == "Success rate too low"
+    s.max_p95 = "249"
+    assert target_result(s,a).1 == "Both targets missed"
+    s.min_success = ""
+    assert target_result(s,a).1 == "p95 too high"
+    s.max_p95 = "120001"
+    assert target_error(s) != ""
+    s.max_p95 = ""
+    s.min_success = "99.9"
+    assert target_error(s) != ""
+}
+
+test "sorting filtered samples keeps completion indices and stable ties" {
+    let r = Run {}
+    for delay in [100u64,500u64,200u64,500u64] {
+        r.rows.push(Sample { us:delay,status:if delay == 100 { 200 } else { 503 } })
+    }
+    let a = stats(r)
+    let order = log_indices(r,a,1,0,true)
+    assert order.len() == 3 && order[0] == 1 && order[1] == 3 && order[2] == 2
+    assert log_indices(r,a,0,0,false)[0] == 0 && r.rows[0].us == 100
+    assert log_indices(r,a,2,0,true).len() == 2
 }

@@ -2,7 +2,8 @@ namespace bench
 
 enum Msg {
     Shortcut, Proceed, Edit, ClearOptions
-    Send, Warm(str), Trials(str), Sizes(str), Duration(str), Period(str)
+    MaxP95(str), MinSuccess(str), SortLog
+    Send, Warm(str), Trials(str), Sizes(str), Duration(str), Period(str), PauseMs(str)
     Hover(u64), Pin(u64), Leave, PrevPoint, NextPoint, Zoom, Compare, Series(u64,u64), LogFilter(u64)
     Theme, History, Bench, Settings, Details, Log, Clear, Save, Token, Run, Stop, Tick, Cancel
     OpenMenu(u64,ui.Rect), Toggle(u64), FocusOption(u64), Method(u64), Mode(u64), Template(u64), Previous(u64), Page(u64)
@@ -72,6 +73,13 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Windows }
         return
     }
     if msg is .LogFilter(i) { s.log_filter = i; s.page = 0; return }
+    if msg is .SortLog { s.slowest = !s.slowest; s.page = 0; return }
+    if msg is .MaxP95(value) {
+        s.max_p95 = value.clone()
+        if s.log_filter == 3 { s.log_filter = 0; s.page = 0 }
+        return
+    }
+    if msg is .MinSuccess(value) { s.min_success = value.clone(); return }
     if msg is .Hover(i) { s.hover = i; return }
     if msg is .Pin(i) { s.hover = 0; s.pinned = if s.pinned == i { 0 } else { i }; return }
     if msg is .Leave { s.hover = 0; return }
@@ -134,8 +142,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Windows }
         .Method(i) => { s.method = i; s.preset = 0 }
         .Mode(i) => {
             s.mode = i
-            if (i == 1 || i == BURST) && number(s.concurrency) == 1 { s.concurrency = "4" }
-            if i == MONITOR && s.method != 0 && s.method != 5 { s.method = 0 }
+            if (i == 1 || i == BURST || i == SWARM) && number(s.concurrency) == 1 { s.concurrency = "4" }
+            if (i == MONITOR || i == SWARM) && s.method != 0 && s.method != 5 { s.method = 0; s.preset = 0 }
         }
         .Template(i) => preset(mut s, i)
         .Url(value) => {
@@ -149,6 +157,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Windows }
         .Concurrency(value) => s.concurrency = move value
         .Timeout(value) => s.timeout = move value
         .Rate(value) => s.rate = move value
+        .PauseMs(value) => s.pause_ms = move value
         .Warm(value) => s.warm = move value
         .Trials(value) => s.trials = move value
         .Duration(value) => s.duration = move value
@@ -382,10 +391,10 @@ test "comparison excludes partial runs and different profiles" {
 
 test "multi-stage and monitor views render in narrow and wide layouts" {
     let sh = ui.FakeShell {}
-    for mode in REPEAT..(MONITOR+1) {
+    for mode in REPEAT..(SWARM+1) {
         let s = State { mode:mode,selected:1,compare:true,zoom:true,pinned:2,log:true }
         for k in 0..2u64 {
-            let r = Run { mode:mode,count:6,rate:10,concurrency:2,duration:4,trials:2,sizes:[128,256,512] }
+            let r = Run { mode:mode,count:6,rate:10,concurrency:2,duration:4,trials:2,sizes:[128,256,512],pause_ms:if mode == SWARM { 500 } else { 0 } }
             for i in 0..6u64 {
                 r.rows.push(Sample { id:i+1,phase:i/2,elapsed:(i+1)*500000,us:10000+i*100,sent:128,status:if i == 5 { 429 } else { 200 } })
             }
@@ -458,4 +467,26 @@ test "every cumulative series ends at its summary and honors warm-up" {
     assert series_values(r,a,DOWNLOAD,0)[49] == 25
     assert series_values(r,a,HEADERS,0)[49] == 75
     assert series_values(r,a,RECEIVED,0)[49] == 50
+}
+
+test "SWARM validates read-only budgets and requires explicit confirmation" {
+    let s = State { url:"https://example.invalid/orders",mode:SWARM,count:"11",concurrency:"4",pause_ms:"250" }
+    assert validate(s) == ""
+    provide { Windows } {
+        start(mut s)
+        assert s.confirm && !s.running
+    }
+    s.method = 1
+    assert validate(s) != ""
+    s.method = 5
+    s.pause_ms = "249"
+    assert validate(s) != ""
+    s.pause_ms = "60000"
+    assert validate(s) == ""
+    s.count = "3"
+    assert validate(s) != ""
+    s.concurrency = "1"
+    assert validate(s) != ""
+    s.concurrency = "21"
+    assert validate(s) != ""
 }

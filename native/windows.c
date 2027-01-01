@@ -13,7 +13,7 @@
 // WinHTTP and Win32 bindings. Only the UI thread creates and releases a session.
 typedef uint64_t U;
 typedef struct { U id, limit, status, bytes, us, elapsed, error, headers, sent, stamp, phase; } Sample;
-extern void bench_worker(U limit, U interval);
+extern void bench_worker(U limit, U interval, U user, U last, U pause_ms);
 static struct {
     HINTERNET session, connection;
     WCHAR *host, *path, *verb, *headers;
@@ -22,7 +22,7 @@ static struct {
     bool fresh;
     LONG next, last, workers, cancelled;
     U limit, interval, start, frequency;
-    U duration, next_check;
+    U duration, next_check, pause_ms;
     HANDLE monitor;
     Sample rows[1000];
     unsigned head, tail;
@@ -300,13 +300,16 @@ bool bench_read(Sample *s) {
     ReleaseSRWLockExclusive(&lock);
     return ready;
 }
-static DWORD WINAPI worker(void *unused) {
-    bench_worker(run.limit,run.interval);
+static DWORD WINAPI worker(void *user) {
+    bench_worker(run.limit,run.interval,(U)(uintptr_t)user,run.last,run.pause_ms);
     InterlockedDecrement(&run.workers);
     return 0;
 }
-bool bench_launch(U first,U last,U limit,U interval,U payload,U duration) {
+bool bench_launch(U first,U last,U limit,U interval,U payload,U duration,U pause_ms) {
     if (!bench_idle() || !limit || limit > 20 || first > last || last > 1000) return false;
+    if (pause_ms && (pause_ms < 250 || pause_ms > 60000 || first != 1 || limit < 2 ||
+        last < limit || interval || duration || payload || run.monitor)) return false;
+    run.pause_ms = pause_ms;
     if (payload) {
         if (payload > 1048576) return false;
         BYTE *data = realloc(run.body,(size_t)payload);
@@ -318,8 +321,12 @@ bool bench_launch(U first,U last,U limit,U interval,U payload,U duration) {
     run.limit = limit; run.interval = interval; run.next = (LONG)first-1; run.last = (LONG)last;
     for (U i=0; i<limit && i<=last-first; ++i) {
         InterlockedIncrement(&run.workers);
-        HANDLE h = CreateThread(NULL,0,worker,NULL,0,NULL);
-        if (!h) { InterlockedDecrement(&run.workers); return i != 0; }
+        HANDLE h = CreateThread(NULL,0,worker,(void *)(uintptr_t)(i+1),0,NULL);
+        if (!h) {
+            InterlockedDecrement(&run.workers);
+            if (pause_ms) bench_stop();
+            return i != 0;
+        }
         CloseHandle(h);
     }
     return true;

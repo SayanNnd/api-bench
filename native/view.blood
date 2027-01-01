@@ -97,12 +97,12 @@ fn menu_panel(mut v: ui.View<Msg>, s: State, t: Palette, items: [str], current: 
     let anchor = s.anchor
     let minimum:f32 = if s.menu == 1 { 104.0 } else { 164.0 }
     let w = if anchor.w > minimum { anchor.w } else { minimum }
-    let left = if s.menu == 3 || (s.menu == 2 && s.mode == MONITOR) { anchor.x+anchor.w-w } else { anchor.x }
+    let left = if s.menu == 3 || (s.menu == 2 && (s.mode == MONITOR || s.mode == SWARM)) { anchor.x+anchor.w-w } else { anchor.x }
     let x: f32 = if anchor.w == 0.0 { (width-w)/2.0 } else if left+w > width-12.0 { width-w-12.0 } else if left < 12.0 { 12.0 } else { left }
     let count = items.len().to_f32()
     let below = anchor.y+anchor.h+6.0
     let space = height-below-12.0
-    let item_h: f32 = if space >= count*36.0+12.0 || space < count*25.0+12.0 { 36.0 } else { std.f32.floor((space-12.0)/count) }
+    let item_h: f32 = if space >= count*36.0+12.0 || space < count*24.0+12.0 { 36.0 } else { std.f32.floor((space-12.0)/count) }
     let h = count*item_h+12.0
     let y: f32 = if anchor.w == 0.0 { (height-h)/2.0 } else if below < 42.0 { 42.0 } else if space >= h { below }
         else if anchor.y >= h+48.0 { anchor.y-h-6.0 } else { height-h-12.0 }
@@ -139,7 +139,8 @@ fn numeric(mut v: ui.View<Msg>, t: Palette, key: str, label: str, value: str, se
 
 fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let watch = s.mode == MONITOR
-    let action = if watch { "Start monitoring" } else { "Run benchmark" }
+    let swarm = s.mode == SWARM
+    let action = if watch { "Start monitoring" } else if swarm { "Review SWARM" } else { "Run benchmark" }
     v.col("config",ui.Box { style: t.card, gap: 16.0 }) { mut v =>
         if s.running {
             let run = s.runs[s.selected]
@@ -165,13 +166,13 @@ fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
         } else {
             v.row("head",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-                if width > 680.0 || watch { v.text("title","Request setup",t.title) }
+                if width > 680.0 || watch || swarm { v.text("title","Request setup",t.title) }
                 v.space()
                 picker(mut v,s,t,"mode",2,MODES,s.mode)
-                if !watch { picker(mut v,s,t,"template",3,TEMPLATES,s.preset) }
+                if !watch && !swarm { picker(mut v,s,t,"template",3,TEMPLATES,s.preset) }
             }
             v.row("request",ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                if watch {
+                if watch || swarm {
                     v.button_box("get","GET",.Fixed { pt:64.0 },.Fixed { pt:44.0 },if s.method == 0 { t.active } else { t.button },.Method(0))
                     v.button_box("head","HEAD",.Fixed { pt:72.0 },.Fixed { pt:44.0 },if s.method == 5 { t.active } else { t.button },.Method(5))
                 } else { picker(mut v,s,t,"method",1,METHODS,s.method) }
@@ -185,7 +186,7 @@ fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                     numeric(mut v,t,"period","Interval (s)",s.period,{ move value => Msg.Period(move value) })
                 } else {
                 numeric(mut v,t,"requests","Requests",s.count,{ move value => Msg.Count(move value) })
-                numeric(mut v,t,"concurrency","Concurrency",s.concurrency,{ move value => Msg.Concurrency(move value) }) }
+                numeric(mut v,t,"concurrency",if swarm { "Users" } else { "Concurrency" },s.concurrency,{ move value => Msg.Concurrency(move value) }) }
                 if width >= 660.0 {
                     numeric(mut v,t,"timeout","Timeout (s)",s.timeout,{ move value => Msg.Timeout(move value) })
                 }
@@ -209,6 +210,12 @@ fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                 }
             }
             if !watch && width < 660.0 { v.button_styled("options",if s.details { "Hide options  −" } else { "Auth, headers & body  +" },t.button,.Details) }
+            if swarm {
+                v.row("swarm",ui.Box { gap:16.0,align:.Center }) { mut v =>
+                    numeric(mut v,t,"pause","Pause (ms)",s.pause_ms,{ move value => Msg.PauseMs(move value) })
+                    v.text_box("hint","Users split the total and pause after each response. All use the same credentials.",.Fill,.Hug,t.quiet)
+                }
+            }
             if s.mode == REPEAT {
                 v.row("repeat",ui.Box { gap: 18.0, align: .Center }) { mut v =>
                     numeric(mut v,t,"warm","Warm-up",s.warm,{ move value => Msg.Warm(move value) })
@@ -264,6 +271,8 @@ fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                     if watch {
                         v.text("warning","Check every ${s.period} seconds until stopped.",t.text)
                         v.text("persist","Saves the URL and last 240 checks. Resumes on launch.",t.quiet)
+                    } else if swarm {
+                        v.text_box("warning","Send ${s.count} requests in total across ${s.concurrency} users with a ${s.pause_ms} ms pause per user?",.Fill,.Hug,t.text)
                     } else {
                         v.text("warning","Send ${s.count} requests? Each may change data.",t.text)
                         if s.mode == REPEAT { v.text("cost","Includes ${s.warm} warm-up requests.",t.quiet) }
@@ -271,7 +280,7 @@ fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
                     }
                     v.row("confirm",ui.Box { gap: 10.0 }) { mut v =>
                         v.button_styled("cancel","Cancel",t.button,.Cancel)
-                        v.button_styled("send",if watch { "Save and monitor" } else { "Send requests" },t.action,.Send)
+                        v.button_styled("send",if watch { "Save and monitor" } else if swarm { "Start SWARM" } else { "Send requests" },t.action,.Send)
                     }
                 }
             }
@@ -323,6 +332,14 @@ fn preferences(mut v: ui.View<Msg>, s: State, t: Palette) {
         v.text("title","Appearance",t.title)
         toggle(mut v,"theme","Dark mode",!s.light,t,.Theme)
         if s.notice != "" { v.text("notice",s.notice,t.text) }
+    }
+    v.col("targets",ui.Box { style:t.card,gap:12.0 }) { mut v =>
+        v.text("title","Performance targets",t.title)
+        v.text_box("hint","Applies to results, history and monitoring for this session. Leave either field empty to disable it.",.Fill,.Hug,t.quiet)
+        numeric(mut v,t,"p95","Maximum p95 (ms)",s.max_p95,{ move value => Msg.MaxP95(move value) })
+        numeric(mut v,t,"success","Minimum success (%)",s.min_success,{ move value => Msg.MinSuccess(move value) })
+        let error = target_error(s)
+        if error != "" { v.text_box("error",error,.Fill,.Hug,t.text) }
     }
     v.col("guide",ui.Box { style: t.card, gap: 12.0 }) { mut v =>
         v.text("title","Using API Bench",t.title)
@@ -378,6 +395,7 @@ fn page(s: State, mut v: ui.View<Msg>, t: Palette) {
                         v.col("run$i",ui.Box { style:entry,gap:6.0 }) { mut v =>
                             v.text_box("target",r.target,.Fill,.Hug,t.text)
                             v.text_box("summary","${MODES[r.mode]}   ·   $detail   ·   $tail",.Fill,.Hug,t.quiet)
+                            if r.rows.len() > 0 { target_summary(mut v,s,r,a,t) }
                         }
                         v.on_click(.Previous(i))
                         v.describe_label("Open run ${i+1}  ${r.target}")

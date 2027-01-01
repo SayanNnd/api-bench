@@ -25,7 +25,11 @@ static LONG load(void *data,DWORD *n) {
 #define CreateMutexW(a,b,name) CreateMutexW(a,b,L"Local\\APIBench.Tests.Monitor")
 #include "../native/windows.c"
 
-void bench_worker(U limit,U interval) { assert(0); }
+static LONG seen[4];
+void bench_worker(U limit,U interval,U user,U last,U pause_ms) {
+    assert(limit==4 && !interval && user>=1 && user<=limit && last==11 && pause_ms==250);
+    InterlockedIncrement(&seen[user-1]);
+}
 HWND blood_win_hwnd_for_host(U host) { return NULL; }
 uint32_t blood_win_set_titlebar(HWND hwnd,float height,uint32_t flags,const float *rects,uint32_t count) { return 0; }
 U blood_ui_set_theme(U host,U light) { return 0; }
@@ -83,5 +87,14 @@ int main(int argc, char **argv) {
     assert(bench_wait(0) && run.next_check >= first+run.interval);
     run.duration = bench_clock();
     assert(!bench_wait(0));
+    bench_close();
+    assert(!bench_launch(1,11,4,0,0,0,249));
+    assert(!bench_launch(1,11,4,0,0,0,60001));
+    assert(!bench_launch(1,3,4,0,0,0,250));
+    assert(bench_launch(1,11,4,0,0,0,250));
+    for (int i=0; i<5000 && !bench_idle(); i++) Sleep(1);
+    assert(bench_idle());
+    for (int i=0; i<4; i++) assert(seen[i]==1);
+    puts("SWARM launches exactly one worker per virtual user.");
     puts("Monitor retention, encrypted recovery, resume delay, stop, pacing and soak deadline passed.");
 }

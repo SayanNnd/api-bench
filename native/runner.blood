@@ -26,7 +26,7 @@ extern service Windows {
     fn restore(mut url: [u8], mut method: u64, mut period: u64, mut timeout: u64) -> u64 = "bench_restore"
     fn monitor(url: [u8], method: u64, period: u64, timeout: u64, resume: bool) -> bool = "bench_monitor"
     fn forget() -> bool = "bench_forget"
-    fn launch(first: u64, last: u64, limit: u64, interval: u64, payload: u64, duration: u64) -> bool = "bench_launch"
+    fn launch(first: u64, last: u64, limit: u64, interval: u64, payload: u64, duration: u64, pause_ms: u64) -> bool = "bench_launch"
     fn read(mut sample: Sample) -> bool = "bench_read"
     fn idle() -> bool = "bench_idle"
     fn stop() = "bench_stop"
@@ -43,10 +43,13 @@ extern service Windows {
 }
 
 @export("bench_worker")
-pub fn worker(limit: u64, interval: u64) needs { Windows } {
+pub fn worker(limit: u64, interval: u64, user: u64, last: u64, pause_ms: u64) needs { Windows } {
+    let next = user
+    let ready: u64 = 0
     loop {
-        let id = Windows.take()
+        let id = if pause_ms > 0 { next } else { Windows.take() }
         if id == 0 { break }
+        if pause_ms > 0 && (id > last || !Windows.wait(ready)) { break }
         if interval > 0 && !Windows.wait((id - 1) * interval) { break }
         let start = Windows.clock()
         let row = Sample { id: id, limit: limit }
@@ -54,6 +57,10 @@ pub fn worker(limit: u64, interval: u64) needs { Windows } {
         row.elapsed = Windows.clock()
         row.us = row.elapsed - start
         Windows.emit(row)
+        if pause_ms > 0 {
+            next += limit
+            ready = row.elapsed + pause_ms*1000
+        }
     }
 }
 
@@ -63,8 +70,9 @@ const BURST: u64 = 5
 const PAYLOAD: u64 = 6
 const SOAK: u64 = 7
 const MONITOR: u64 = 8
-const MODES: [str; 9] = ["Fixed concurrency", "Ramp up", "Paced requests", "Fresh connections",
-    "Repeat trials", "Burst & recovery", "Payload scaling", "Soak test", "Monitor"]
+const SWARM: u64 = 9
+const MODES: [str; 10] = ["Fixed concurrency", "Ramp up", "Paced requests", "Fresh connections",
+    "Repeat trials", "Burst & recovery", "Payload scaling", "Soak test", "Monitor", "SWARM"]
 const TEMPLATES: [str; 5] = ["Custom request", "GET · JSON", "POST · JSON", "GraphQL query", "SQL over HTTP"]
 
 struct Run {
@@ -78,6 +86,7 @@ struct Run {
     sizes: [u64; 3] = [0; 3]
     timeout: u64 = 0
     duration: u64 = 0
+    pause_ms: u64 = 0
     warm_rows: Vec<Sample> = std.Vec.new<Sample>()
     stopped: bool = false
     rows: Vec<Sample> = std.Vec.new<Sample>()
@@ -103,12 +112,16 @@ struct State {
     sizes: str = "128,1024,8192"
     duration: str = "60"
     period: str = "30"
+    pause_ms: str = "1000"
     resume: bool = false
     hover: u64 = 0
     pinned: u64 = 0
     series: u64 = 0
     filter: u64 = 0
     log_filter: u64 = 0
+    slowest: bool = false
+    max_p95: str = ""
+    min_success: str = ""
     compare: bool = false
     zoom: bool = false
     headers: str = ""
@@ -146,6 +159,11 @@ fn validate(s: State) -> str {
     if s.mode != MONITOR && (count < 1 || count > 1000) { return "Choose 1–1,000 requests." }
     if s.mode != MONITOR && (limit < 1 || limit > 20) { return "Concurrency must be between 1 and 20." }
     if number(s.timeout) < 1 || number(s.timeout) > 120 { return "Timeout must be between 1 and 120 seconds." }
+    if s.mode == SWARM {
+        if s.method != 0 && s.method != 5 { return "SWARM requires GET or HEAD." }
+        if limit < 2 || count < limit { return "Choose 2–20 users and at least one request per user." }
+        if number(s.pause_ms) < 250 || number(s.pause_ms) > 60000 { return "Set a pause of 250–60000 milliseconds." }
+    }
     if s.mode == MONITOR {
         if s.method != 0 && s.method != 5 { return "Monitoring requires GET or HEAD." }
         if number(s.period) < 5 || number(s.period) > 3600 { return "Choose an interval of 5–3600 seconds." }
@@ -193,13 +211,13 @@ fn launch(r: Run, stage: u64) -> bool needs { Windows } {
     let first = if stage == 0 { 1u64 } else { 1 + stage_end(r,stage-1) }
     let last = stage_end(r,stage)
     let size = if r.mode == PAYLOAD { r.sizes[stage] } else { 0 }
-    Windows.launch(first,last,stage_limit(r,stage),interval,size,r.duration)
+    Windows.launch(first,last,stage_limit(r,stage),interval,size,r.duration,r.pause_ms)
 }
 
 fn start(mut s: State) needs { Windows } {
     s.notice = validate(s)
     if s.notice != "" { return }
-    if !s.confirm && (s.mode == MONITOR || (s.method != 0 && s.method != 5 && s.method != 6)) {
+    if !s.confirm && (s.mode == MONITOR || s.mode == SWARM || (s.method != 0 && s.method != 5 && s.method != 6)) {
         s.confirm = true
         return
     }
@@ -217,6 +235,7 @@ fn start(mut s: State) needs { Windows } {
                 mode: s.mode, concurrency: number(s.concurrency), timeout: number(s.timeout) }
     if s.mode == 2 || s.mode == SOAK { run.rate = number(s.rate) }
     if s.mode == SOAK { run.duration = number(s.duration) }
+    if s.mode == SWARM { run.pause_ms = number(s.pause_ms) }
     if s.mode == REPEAT { run.warm = number(s.warm); run.trials = number(s.trials) }
     if s.mode == PAYLOAD {
         let sizes = s.sizes.split(",")
@@ -251,7 +270,7 @@ fn tick(mut s: State) needs { Windows } {
     let idle = Windows.idle()
     let row = Sample {}
     while Windows.read(mut row) {
-        row.phase = s.stage
+        row.phase = if s.mode == SWARM { (row.id-1)%s.runs[ix].concurrency } else { s.stage }
         if s.mode == MONITOR && s.runs[ix].rows.len() == 240 {
             let _ = s.runs[ix].rows.remove(0) ?? Sample {}
             if s.pinned > 0 { s.pinned -= 1 }
@@ -260,6 +279,10 @@ fn tick(mut s: State) needs { Windows } {
         else { s.runs[ix].rows.push(row) }
     }
     if !idle { return }
+    if s.mode == SWARM && !s.runs[ix].stopped && s.runs[ix].rows.len() != s.runs[ix].count {
+        s.runs[ix].stopped = true
+        s.notice = "SWARM ended early. Some users could not finish their requests."
+    }
     if s.mode == MONITOR && !s.runs[ix].stopped {
         let _ = Windows.forget()
         s.runs[ix].stopped = true
@@ -287,7 +310,8 @@ fn append_csv(mut csv: str, row: Sample, warm: bool) {
 }
 
 fn export_csv(r: Run) -> str needs { Windows } {
-    let csv = "request,concurrency_limit,status,error,latency_ms,body_bytes,elapsed_ms,phase,warmup,headers_ms,download_ms,sent_bytes,unix_ms\r\n"
+    let group = if r.mode == SWARM { "virtual_user" } else { "phase" }
+    let csv = "request,concurrency_limit,status,error,latency_ms,body_bytes,elapsed_ms,$group,warmup,headers_ms,download_ms,sent_bytes,unix_ms\r\n"
     for row in r.warm_rows { append_csv(mut csv,row,true) }
     for row in r.rows { append_csv(mut csv,row,false) }
     match Windows.save(csv) { 1 => "CSV saved.", 2 => "Unable to save CSV.", _ => "" }
