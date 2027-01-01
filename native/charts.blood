@@ -299,7 +299,11 @@ fn results(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             if width > 600.0 { v.text("state",if r.stopped { "Stopped" } else if s.running { "Running" } else { "Completed" },t.quiet) }
         }
         v.space()
-        if !s.running { v.button_styled("edit",if s.editing { "Hide setup" } else if width < 600.0 { "Setup" } else { "Request setup" },t.button,.Edit) }
+        if !s.running {
+            let back = if width < 600.0 { "← Back" } else { "← Back to benchmark" }
+            v.button_styled("edit",if s.editing { "Hide form" } else { back },t.button,.Edit)
+            v.describe_label(if s.editing { "Hide form" } else { "Back to benchmark" })
+        }
         if previous > 0 { v.button_styled("compare",if s.compare { "Hide changes" } else { "Compare" },t.button,.Compare) }
         if (!s.running || r.mode == MONITOR) && n > 0 { v.button_styled("export",if width < 600.0 { "CSV" } else { "Export CSV" },t.button,.Save) }
     }

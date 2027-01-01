@@ -27,7 +27,7 @@ API Bench runs on your own Windows machine. Send a single request, increase conc
 1. Install [API Bench for Windows x64](https://github.com/SayanNnd/api-bench/releases/latest). Windows 10 or 11 and Direct3D 12 are required. The installer is unsigned. You can verify your download against the release’s `SHA256SUMS`.
 2. Choose **Fixed concurrency** and **GET**. Enter an endpoint you have permission to test. Start with **1 request** and **1** for concurrency.
 3. Check the status and response size. Increase the request count to establish a baseline, then change one setting and run again.
-4. Open **History** to revisit a run or **Export CSV** to keep individual measurements.
+4. Select **← Back to benchmark** to edit the request and run again. Open **History** to revisit a run or **Export CSV** to keep individual measurements.
 
 For authenticated requests, open **Auth, headers & body**. Paste a bearer token or add one header per row. Editable templates cover JSON, GraphQL and SQL over HTTP. Editing the URL clears a pasted token. Review manually entered headers before changing hosts. POST, PUT, PATCH and DELETE require confirmation.
 
@@ -49,7 +49,7 @@ The limit is **1,000 total attempts** across all stages, including warm-ups. Con
 
 ## SWARM
 
-Choose **SWARM**, select GET or HEAD and set **Requests**, **Users** and **Pause (ms)**. Review the destination and total before pressing **Start SWARM**.
+Choose **SWARM**, select GET or HEAD and set **Requests**, **Users** and **Pause (ms)**. Select **Run benchmark**, review the destination and total, then confirm with **Start SWARM**.
 
 With **40 requests**, **4 users** and a **500 ms pause**, each user sends 10 requests. Each waits for its own response before starting its pause. A slow user therefore sends fewer requests per second. The other users continue independently.
 

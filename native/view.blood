@@ -140,7 +140,7 @@ fn numeric(mut v: ui.View<Msg>, t: Palette, key: str, label: str, value: str, se
 fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
     let watch = s.mode == MONITOR
     let swarm = s.mode == SWARM
-    let action = if watch { "Start monitoring" } else if swarm { "Review SWARM" } else { "Run benchmark" }
+    let action = if watch { "Start monitoring" } else { "Run benchmark" }
     v.col("config",ui.Box { style: t.card, gap: 16.0 }) { mut v =>
         if s.running {
             let run = s.runs[s.selected]
@@ -166,7 +166,7 @@ fn setup(mut v: ui.View<Msg>, s: State, t: Palette, width: f32) {
             }
         } else {
             v.row("head",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-                if width > 680.0 || watch || swarm { v.text("title","Request setup",t.title) }
+                if width > 680.0 || watch || swarm { v.text("title",if watch { "Monitor settings" } else { "Benchmark settings" },t.title) }
                 v.space()
                 picker(mut v,s,t,"mode",2,MODES,s.mode)
                 if !watch && !swarm { picker(mut v,s,t,"template",3,TEMPLATES,s.preset) }
